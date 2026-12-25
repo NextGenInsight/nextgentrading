@@ -80,3 +80,14 @@ python main.py LIVE restore --version PREVIOUS_LOCAL_VERSION
 ```
 
 Only six strategy parameters move (rebound band, lower low, follow-up, drop, streak, higher sale). Accounts, trading switches, symbols, risk limits, fees and history stay local. Restore uses this same allowlist. Do not edit during promotion. Inspect results before restarting. No automatic release from PAPER to LIVE.
+
+## LIVE monitoring and read-only checks
+
+Set GOOGLE_APPLICATION_CREDENTIALS, LIVE_SHEET and PAPER_SHEET as described above. Keep the two workbook IDs distinct. The controller uses the same LIVE journal and process lock as main.py.
+
+- Run `python live_control.py` to monitor sheet settings and refresh Dashboard without connecting to a broker. Changing B3 cannot grant order authority to this process.
+- Run `python preflight.py` with LIVE_ACCOUNT and IB_PORT set to your intended TWS session. This separate read-only check compares the account, counts positions and open orders, and requests quotes for Master symbols. A quote check cannot verify order permissions. No orders are sent.
+- For both armed LIVE entry points, PAPER B3 must be N. An unreadable PAPER configuration blocks submission. The engine rechecks both workbooks before sending. Creating an empty file at `~/.nextgentrading/LIVE/STOP` blocks new LIVE submissions at the next check. Neither mechanism cancels outstanding orders.
+- After independent validation, the controller accepts the same explicit local `--arm ENABLE-LIVE` option as the main runner. Stop the monitor before changing modes. The armed controller can transmit real orders when LIVE B3 is Y. Keep LIVE B4 at Y to block purchases while allowing eligible sales if B5 is Y. The check is one-way. Keep PAPER disabled during live operation and verify both dashboards after transitions.
+
+The public tools use your own credentials and local environment variables. They do not install startup services.

@@ -13,7 +13,7 @@ from broker import Broker
 from engine import basis, check, decide, permitted, scenarios, version
 from journal import Journal, day, now, stamp
 from layout import spec
-from sheets import Sheets
+from sheets import Sheets, LiveControls
 
 
 def submit(j, api, sh, config, s, n, side, ref, low, quote, end):
@@ -294,6 +294,10 @@ def main():
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     j = Journal(root / "journal.sqlite3", [env, sid, account])
     if args.command == "run":
+        if env == "LIVE" and args.arm:
+            sh = LiveControls(
+                sh, Sheets("PAPER", key, os.environ["PAPER_SHEET"]), root / "STOP"
+            )
         return run(args, sh, j, account)
     if args.command == "export":
         for table in [

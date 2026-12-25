@@ -80,3 +80,28 @@ class Sheets:
             if lines
         ]
         self.api("/values:batchUpdate", dict(valueInputOption="RAW", data=body))
+
+
+class LiveControls:
+    """Shared guard for both LIVE entry points, including the final submission read."""
+
+    env = "LIVE"
+
+    def __init__(self, live, paper, stop):
+        check(
+            live.env == "LIVE" and paper.env == "PAPER" and live.url != paper.url,
+            "CONFIG distinct workbooks required",
+        )
+        self.live, self.paper, self.stop = live, paper, stop
+
+    def paper_off(self):
+        check(self.paper.read()[0]["trade"] == "N", "PAPER ON")
+
+    def read(self):
+        self.paper_off()
+        cfg = self.live.read()
+        check(not self.stop.exists(), "LOCAL STOP")
+        return cfg
+
+    def write(self, data):
+        self.live.write(data)

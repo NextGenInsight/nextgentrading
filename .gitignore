@@ -1,0 +1,16 @@
+.venv/
+node_modules
+__pycache__/
+*.json
+*.sqlite*
+*.db*
+*.xlsx
+.env*
+*.log
+*.pem
+*.key
+*.lock
+.ruff_cache/
+*.ndjson
+
+/build.mjs

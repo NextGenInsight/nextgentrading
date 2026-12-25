@@ -1,13 +1,69 @@
-# 설치와 운영
+# NextGen Trading Engine V2 설치와 운영
 
-## 처음 준비할 때
+**모의매매를 돌리려면 IBKR 컴퓨터용 앱, 구글 시트, Python을 실행할 컴퓨터가 필요합니다.** 구글 시트에서 매매 조건을 바꾸면 컴퓨터의 Python 프로그램이 설정을 읽고 같은 컴퓨터에 로그인된 IBKR 앱에서 시세와 계좌 정보를 확인합니다.
 
-1. [영문 설치 안내](README.md)의 명령으로 macOS 또는 Linux에 Python 가상환경과 의존성을 설치하고 단위 테스트를 실행합니다.
-2. Google Cloud에서 Sheets API를 켜고 전용 서비스 계정을 만듭니다. 인증 JSON은 저장소 밖에 두고 신규 파일 두 개에만 편집 권한을 부여합니다. 시트에는 인증정보를 입력하지 않습니다.
-3. PAPER_SHEET와 LIVE_SHEET에 각 문서 ID를 지정합니다. 새 빈 문서에서만 환경별 init 명령을 실행합니다. 마스터 입력 안내는 Master의 I열부터, 룰 안내는 Rules의 F열부터 표시됩니다. 이미 생성된 문서는 test부터 시작합니다.
-4. 시트에서 바로 중지 메뉴를 사용하려면 각 문서의 확장 프로그램에서 Apps Script를 열고 Menu.gs를 붙여 넣어 저장한 뒤 새로고침합니다. 메뉴 없이도 셀 입력으로 같은 설정이 가능합니다.
-5. TWS 또는 Gateway에 로그인해 로컬 API 접속, 계좌, 포트, 미국 주식 실시간 API 시세를 확인합니다. 기존 프로그램과 같은 계좌에서 동시 주문하지 않습니다. 보유 주식과 미체결 주문, 외부 체결이 없는 별도 모의계좌에서 먼저 검증합니다.
-6. README의 PAPER_ACCOUNT, IB_PORT, IB_CLIENT를 지정합니다. 먼저 읽기 전용으로 한 회차 실행한 뒤 연속 실행합니다. 기본 실행은 주문을 전송하지 않습니다. 중지는 Ctrl+C입니다.
+## 설치 전 준비물
+
+| 준비물 | 준비 방법 |
+|---|---|
+| 컴퓨터 | macOS 또는 Linux, Python 3.11~3.14, Git, 인터넷 연결이 필요합니다. 거래 중에는 컴퓨터가 잠들지 않게 하고 Python 프로그램을 계속 실행합니다. |
+| 구글 계정과 구글 시트 | 브라우저에서 [구글 시트](https://sheets.google.com/)를 열어 모의용 PAPER와 실전용 LIVE 문서를 각각 만듭니다. 설정이 끝나면 브라우저는 닫아도 됩니다. |
+| 구글 시트 접속 권한 | Google Cloud에서 프로그램용 계정인 ‘서비스 계정’을 만듭니다. Python이 이 계정으로 두 문서의 설정을 읽고 거래 기록을 씁니다. |
+| IBKR 모의계좌와 컴퓨터용 앱 | 보유 주식과 미체결 주문이 없는 모의계좌를 준비합니다. [Trader Workstation(TWS)](https://www.interactivebrokers.com/en/trading/tws.php) 또는 [IB Gateway](https://www.interactivebrokers.com/en/trading/ibgateway-latest.php?p=stable) 중 하나를 설치합니다. 휴대폰 앱만으로는 연결할 수 없습니다. |
+| 미국 주식 실시간 시세 | GitHub 공개 버전은 모의매매 신호를 계산할 때도 API를 통해 실시간 매수·매도 호가를 받아야 합니다. 별도 유료 구독이 필요할 수 있습니다. [IBKR 시세 권한 안내](https://www.interactivebrokers.com/docs/market-data/tws-data-vs-api-data) |
+
+처음에는 자동 주문을 꺼 두세요. 1단계는 계정 없이, 2단계는 구글 계정만으로 진행할 수 있습니다. 3단계까지 실전계좌 로그인은 필요 없습니다.
+
+## 1. 프로그램 설치와 자체 테스트
+
+터미널에서 다음 명령을 실행합니다. ZIP 파일을 내려받았다면 압축을 푼 폴더에서 터미널을 열고 `python3` 줄부터 시작합니다. 이후 단계도 같은 터미널에서 진행하세요.
+
+```sh
+git clone https://github.com/NextGenInsight/nextgentrading.git
+cd nextgentrading
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m unittest -v
+```
+
+마지막에 `OK`가 표시되면 자체 테스트가 통과한 것입니다. 아직 증권사 연결은 확인하지 않은 상태입니다.
+
+## 2. 구글 시트 두 개 연결
+
+1. Google Cloud 프로젝트에서 [Google Sheets API를 켭니다](https://developers.google.com/workspace/guides/enable-apis?hl=ko).
+2. [서비스 계정과 JSON 키를 만듭니다](https://developers.google.com/workspace/guides/create-credentials?hl=ko). 키는 프로그램이 로그인할 때 사용하는 비밀 파일입니다. 아래 예시 경로에 본인만 읽을 수 있도록 보관하고, 구글 시트나 GitHub에 올리지 마세요.
+3. 빈 구글 시트 문서 두 개를 만들고 각각 PAPER와 LIVE로 이름을 정합니다. 각 문서의 **공유** 버튼을 눌러 서비스 계정 이메일에 **편집자** 권한을 주세요. 문서 편집자는 매매 조건을 바꿀 수 있으므로 일반 액세스는 제한된 상태로 둡니다.
+4. 각 문서 주소에서 `/d/`와 `/edit` 사이의 문자열을 복사합니다. 아래 두 ID를 각각 바꾸고 JSON 파일 경로도 실제 위치에 맞춥니다.
+
+```sh
+export GOOGLE_APPLICATION_CREDENTIALS="$HOME/.config/nextgen/service-account.json"
+export PAPER_SHEET='모의용-문서-ID'
+export LIVE_SHEET='실전용-문서-ID'
+python main.py PAPER init
+python main.py LIVE init
+python main.py PAPER test
+python main.py LIVE test
+```
+
+`init`은 빈 탭 하나만 있는 새 문서에 한 번만 실행합니다. 기존 V2 문서는 `init` 두 줄을 건너뜁니다. 각 문서에 탭 14개가 생기고 Rule Test 결과가 모두 `PASS`인지 확인합니다. 입력 안내는 Master의 I열과 Rules의 F열부터 보입니다.
+
+선택 사항으로 각 문서에서 **확장 프로그램 → Apps Script**를 열어 [Menu.gs](Menu.gs)를 붙여 넣고 저장한 뒤 문서를 새로고침하면 중지 메뉴가 추가됩니다.
+
+## 3. IBKR 모의계좌에 주문 없이 연결
+
+1. TWS 또는 IB Gateway에서 **Paper Trading**으로 로그인하고 앱을 켜 둡니다. 같은 계좌에서 다른 자동매매 프로그램을 동시에 실행하지 마세요. 이 버전은 USD 기준 계좌 보고와 미국 주식 거래 권한을 전제로 합니다.
+2. TWS에서는 **Global Configuration → API → Settings**로 이동합니다. 소켓 연결을 켜고 같은 컴퓨터에서만 접속하도록 제한합니다. 첫 점검은 읽기 전용인 **Read-Only API**를 켠 채 진행합니다. [IBKR 연결 설정](https://www.interactivebrokers.com/docs/tws-api/doc/api-settings)
+3. 아래 계좌번호와 포트를 앱에 표시된 모의계좌 번호와 **Socket port** 값으로 바꿉니다. TWS 모의계좌의 기본 포트는 `7497`입니다. Gateway를 사용하면 해당 앱의 설정값을 확인하세요. [IBKR 포트 안내](https://www.interactivebrokers.com/support/faq/content/api-connect-paper-trading-account-29950139)
+
+```sh
+export PAPER_ACCOUNT='DU로-시작하는-모의계좌-번호'
+export IB_PORT='모의앱의-포트-번호'
+export IB_CLIENT=72
+python main.py PAPER run --once
+```
+
+PAPER 문서의 Dashboard에서 B3이 `MONITOR`이고 B4의 확인 시각이 갱신됐는지 확인합니다. `BLOCKED`가 뜨면 Troubleshooting 탭에서 원인을 확인하세요. 연결을 확인한 뒤 `python main.py PAPER run`으로 조회를 계속하고 `Ctrl+C`로 종료합니다. 이 두 명령은 주문을 보내지 않습니다. 시세는 Master에 종목을 등록하고 정규장 중에 별도로 확인합니다.
 
 ## 시트에서 변경할 곳
 

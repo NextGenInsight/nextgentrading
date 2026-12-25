@@ -1,25 +1,28 @@
 # NextGen Trading Engine V2
 
-Google Sheets controls for an IBKR US stock strategy. English labels with muted Korean translations. Separate PAPER and LIVE files, broker connections and SQLite journals. **Experimental. No live execution certification.** Start with offline tests and an empty dedicated paper account.
+**To run paper trading, you need an IBKR desktop app, Google Sheets and a computer running Python.** You edit settings and review results in Sheets. Python reads those settings and connects to the logged-in IBKR app on the same computer.
 
 [한국어 설치 및 운영 안내](GUIDE.ko.md) · [Strategy and limits](STRATEGY.md)
 
-## What runs where
+## Before you install
 
-Google Sheets is the control panel. A local Python process reads configuration, evaluates regular-session five-minute bars and writes reports. A sheet by itself cannot trade. No credentials, account IDs, position files, personal tickers or trade data are supplied. You own and administer your installations.
-
-| File | Role |
+| What you need | What to prepare |
 |---|---|
-| layout.py, template.py, sheets.py | Bilingual workbook factory, validation controls, Sheets client |
-| engine.py | Rule parser, FIFO accounting, decisions and example tests |
-| broker.py | Local TWS / Gateway adapter |
-| main.py | Loop, order gate, configuration comparison and export |
-| journal.py | Position reconciliation inputs, snapshots and reports |
-| Menu.gs | Optional bound Apps Script for pause controls and navigation |
+| Computer | macOS or Linux, Python 3.11–3.14, Git and an internet connection. Keep the computer awake and the Python process running during trading. |
+| Google account | Create two separate, private [Google Sheets](https://sheets.google.com/) files in your browser. Use one for PAPER and one for LIVE. You can close the browser after setup. |
+| Google Cloud access | Enable the Google Sheets API and create a service account. This is the identity Python uses to read settings and write reports. |
+| Interactive Brokers (IBKR) | Start with an empty IBKR paper trading account. Install **one** desktop application, [Trader Workstation (TWS)](https://www.interactivebrokers.com/en/trading/tws.php) or [IB Gateway](https://www.interactivebrokers.com/en/trading/ibgateway-latest.php?p=stable). Keep it logged in. The mobile app alone cannot provide this connection. |
+| Market data | The public engine requires real-time US stock bid and ask data through the IBKR API, including for PAPER signals. Your account may need a paid subscription. [Check API data access](https://www.interactivebrokers.com/docs/market-data/tws-data-vs-api-data). |
+
+**Try it in stages.** Step 1 runs offline tests without either account after installation. Step 2 creates and tests the spreadsheets without IBKR. Step 3 connects to PAPER without submitting orders. You can complete all three without logging into a live brokerage account.
+
+This is experimental software. Start with PAPER and keep automated orders off. The repository includes no credentials, personal trading records or preconfigured accounts.
 
 ## Setup
 
-1. Use macOS or Linux with Python 3.11–3.14 and timezone data. The local lock relies on POSIX. Install in a private environment.
+### 1. Install Python dependencies and run the offline tests
+
+Run the following in a terminal. If you already downloaded and extracted the ZIP, open its folder in the terminal and start at the `python3` line. Continue the setup in the same terminal so your environment variables stay available.
 
 ```sh
 git clone https://github.com/NextGenInsight/nextgentrading.git
@@ -30,7 +33,14 @@ python -m pip install -r requirements.txt
 python -m unittest -v
 ```
 
-2. Enable Google Sheets API in your Google Cloud project. Use a dedicated service account and a private key file outside this checkout with owner-only permissions. Create two blank Google spreadsheets and grant that service account editor access only to these files. Every editor can affect trading. Never share a configured trading sheet publicly. For an existing V2 workbook skip init. Use the ID between /d/ and /edit in each URL.
+Look for `OK` at the end of the test output. This checks the code locally.
+
+### 2. Connect two Google spreadsheets
+
+1. [Enable the Google Sheets API](https://developers.google.com/workspace/guides/enable-apis) in your Google Cloud project.
+2. [Create a service account and a JSON key](https://developers.google.com/workspace/guides/create-credentials). Keep the key outside this checkout with owner-only permissions. Never paste it into a sheet or upload it to GitHub.
+3. Create two blank Google spreadsheets named PAPER and LIVE. In each file select **Share**, enter the service account email and choose **Editor**. Keep general access restricted. Editors can change trading settings.
+4. In each URL, copy the ID between `/d/` and `/edit`. Replace the two placeholders below and use your actual JSON file path. Skip both `init` commands if you already have V2 workbooks.
 
 ```sh
 export GOOGLE_APPLICATION_CREDENTIALS="$HOME/.config/nextgen/service-account.json"
@@ -42,23 +52,34 @@ python main.py PAPER test
 python main.py LIVE test
 ```
 
-Init replaces a single empty tab with 14 tabs. Master Guide starts in column I of Master and Rules Guide starts in column F of Rules. Leave the spacer columns blank. Optional menu installation: paste Menu.gs into the bound Apps Script editor for each new workbook and reload. The menu cannot enable orders. Compare, promote, restore and export are terminal commands.
+Run `init` once per new file with a single blank tab. Verify that each file has 14 tabs and every result in Rule Test says `PASS`. Master Guide starts in column I of Master and Rules Guide starts in column F of Rules. Leave the spacer columns blank. For an optional menu, paste [Menu.gs](Menu.gs) into the bound Apps Script editor for each new workbook and reload. The menu cannot enable orders. Compare, promote, restore and export are terminal commands.
 
-3. Use TWS or IB Gateway with socket access restricted to localhost. Confirm the configured port, API permissions, unique client ID, US equities permissions, USD account reporting and subscribed real-time API bid/ask data. See [IBKR data](https://www.interactivebrokers.com/docs/market-data/tws-data-vs-api-data). Start with API read-only enabled. Supply only your local account values.
+### 3. Connect to IBKR without sending orders
+
+Log into **Paper Trading** in TWS or IB Gateway. In TWS open **Global Configuration → API → Settings**, enable socket clients, restrict access to localhost and keep **Read-Only API** enabled for this check. [IBKR API settings](https://www.interactivebrokers.com/docs/tws-api/doc/api-settings)
+
+Replace the account and port below with the values from your paper session. TWS defaults to `7497` for PAPER. Check the actual socket port in your app, especially if using Gateway. [IBKR port guide](https://www.interactivebrokers.com/support/faq/content/api-connect-paper-trading-account-29950139)
+
+Use a unique client ID and confirm US equities permissions, USD account reporting and real-time API data access.
 
 ```sh
 export PAPER_ACCOUNT='replace-with-DU-account'
 export IB_PORT='replace-with-paper-socket-port'
 export IB_CLIENT=72
 python main.py PAPER run --once
-python main.py PAPER run
 ```
 
-A normal run never transmits. Stop with Ctrl+C. Use one process and one host per account. Do not share an account with another engine, including a previous version. Use a fresh, flat account with no unrelated executions. Imported positions, foreign-currency commissions, outside trades and unresolved orders require manual reconciliation and can block the entire loop. Never discard an existing journal to clear a block.
+Check PAPER Dashboard for `MONITOR` in B3 and an updated timestamp in B4. If you see `BLOCKED`, consult Troubleshooting. A blank Master does not test quotes. Verify them during market hours after adding a symbol.
 
-4. In Master enter Enabled, Symbol, Buy Qty, Sell Qty, Net Target, Max Shares, Rebound. Use whole shares and literal values. Set risk limits in Rules B15:B17. Zero blocks buys. Keep B3=N while editing. For a simulated signal review set B4=N on PAPER, enable a symbol and use an unarmed run. Verify API timestamps and compare results to TWS.
+Use `python main.py PAPER run` for continuous monitoring. Neither command sends orders. Stop with Ctrl+C. Use one process and one host per account. Do not share an account with another engine, including a previous version. Use a fresh, flat account with no unrelated executions. Imported positions, foreign-currency commissions, outside trades and unresolved orders require manual reconciliation and can block the entire loop. Never discard an existing journal to clear a block.
 
-5. Order transmission requires a separate explicit local startup flag matching the selected environment (`--arm ENABLE-PAPER` for paper, `--arm ENABLE-LIVE` for live), broker write access, matching account, B3=Y and all checks. LIVE additionally needs LIVE_ACCOUNT and its own IB_PORT. Do not arm until paper results, outages, fees and reconnection handling have been independently verified. An armed process can send market orders. Losses can exceed configured estimates.
+### 4. Review signals on PAPER
+
+In Master enter Enabled, Symbol, Buy Qty, Sell Qty, Net Target, Max Shares, Rebound. Use whole shares and literal values. Set risk limits in Rules B15:B17. Zero blocks buys. Keep B3=N while editing. For a simulated signal review set B4=N on PAPER, enable a symbol and use an unarmed run. Verify API timestamps and compare results to TWS.
+
+### 5. Understand order permissions
+
+Order transmission requires a separate explicit local startup flag matching the selected environment (`--arm ENABLE-PAPER` for paper, `--arm ENABLE-LIVE` for live), broker write access, matching account, B3=Y and all checks. LIVE additionally needs LIVE_ACCOUNT and its own IB_PORT. Do not arm until paper results, outages, fees and reconnection handling have been independently verified. An armed process can send market orders. Losses can exceed configured estimates.
 
 ## Stop, resume and recover
 
@@ -91,3 +112,15 @@ Set GOOGLE_APPLICATION_CREDENTIALS, LIVE_SHEET and PAPER_SHEET as described abov
 - After independent validation, the controller accepts the same explicit local `--arm ENABLE-LIVE` option as the main runner. Stop the monitor before changing modes. The armed controller can transmit real orders when LIVE B3 is Y. Keep LIVE B4 at Y to block purchases while allowing eligible sales if B5 is Y. The check is one-way. Keep PAPER disabled during live operation and verify both dashboards after transitions.
 
 The public tools use your own credentials and local environment variables. They do not install startup services.
+
+## Source files
+
+| File | Role |
+|---|---|
+| layout.py, template.py, sheets.py | Bilingual workbook factory, validation controls, Sheets client |
+| engine.py | Rule parser, FIFO accounting, decisions and example tests |
+| broker.py | Local TWS / Gateway adapter |
+| main.py | Loop, order gate, configuration comparison and export |
+| journal.py | Position reconciliation inputs, snapshots and reports |
+| Menu.gs | Optional bound Apps Script for pause controls and navigation |
+| live_control.py, preflight.py | LIVE settings monitor and read-only account checks |

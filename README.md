@@ -42,7 +42,7 @@ python main.py PAPER test
 python main.py LIVE test
 ```
 
-Init replaces a single empty tab with 16 tabs. Optional menu installation: paste Menu.gs into the bound Apps Script editor for each new workbook and reload. The menu cannot enable orders. Compare, promote, restore and export are terminal commands.
+Init replaces a single empty tab with 14 tabs. Master Guide starts in column I of Master and Rules Guide starts in column F of Rules. Leave the spacer columns blank. Optional menu installation: paste Menu.gs into the bound Apps Script editor for each new workbook and reload. The menu cannot enable orders. Compare, promote, restore and export are terminal commands.
 
 3. Use TWS or IB Gateway with socket access restricted to localhost. Confirm the configured port, API permissions, unique client ID, US equities permissions, USD account reporting and subscribed real-time API bid/ask data. See [IBKR data](https://www.interactivebrokers.com/docs/market-data/tws-data-vs-api-data). Start with API read-only enabled. Supply only your local account values.
 

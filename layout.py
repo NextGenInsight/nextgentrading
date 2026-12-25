@@ -178,8 +178,6 @@ headers = {
     "Rule Test": "Case / 조건|Expected / 예상|Actual / 실제|Result / 결과|Version / 버전",
     "Change History": "Time ET / 시각|Version / 버전|Key / 항목|Before / 변경전|After / 변경후|Status / 상태",
     "Getting Started": "Step / 순서|Instructions / 준비 사항",
-    "Master Guide": "Field / 항목|Input guide / 입력 안내",
-    "Rules Guide": "Rule / 규칙|Requested / 요청값|Meaning / 설명|Allowed / 범위",
     "Troubleshooting": "Alert / 경고|Resolution / 조치",
 }
 start = [
@@ -248,13 +246,15 @@ trouble = [
 ]
 
 
-def rows(env):
-    data = {
-        k: [["NEXTGEN    /    " + env + "    •    " + k], v.split("|")]
-        for k, v in headers.items()
-    }
+guide_headers = {
+    "Master Guide": "Field / 항목|Input guide / 입력 안내",
+    "Rules Guide": "Rule / 규칙|Requested / 요청값|Meaning / 설명|Allowed / 범위",
+}
+
+
+def guides():
+    data = {k: [[k], v.split("|")] for k, v in guide_headers.items()}
     for i, (k, v, a, b, label, helptext) in enumerate(spec, 3):
-        data["Rules"].append([label, v, helptext, k])
         data["Rules Guide"].append(
             [
                 label,
@@ -284,6 +284,16 @@ def rows(env):
         ],
     ]
     data["Master Guide"] += master
+    return data
+
+
+def rows(env):
+    data = {
+        k: [["NEXTGEN    /    " + env + "    •    " + k], v.split("|")]
+        for k, v in headers.items()
+    }
+    for i, (k, v, a, b, label, helptext) in enumerate(spec, 3):
+        data["Rules"].append([label, v, helptext, k])
     data["Getting Started"] += start
     data["Troubleshooting"] += trouble
     for i, label in enumerate(

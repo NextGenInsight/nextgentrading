@@ -1,7 +1,27 @@
 import json
 import sys
 
-from layout import rows, spec
+from layout import rows, spec, guides
+
+
+WIDTHS = {
+    "Dashboard": [194, 160, 222, 128],
+    "Portfolio": [76, 76, 90, 82, 96, 98, 95, 96, 76, 165],
+    "Master": [80, 76, 85, 84, 108, 102, 94],
+    "Master Guide": [168, 350],
+    "Rules": [212, 78, 294, 90],
+    "Rules Guide": [202, 88, 302, 100],
+    "Performance": [151, 119, 90, 74, 75, 105, 117, 24, 24, 100, 98, 98],
+    "Daily": [94, 72, 72, 66, 79, 98, 72, 95, 92, 115, 98],
+    "Decision Log": [139, 74, 73, 71, 68, 85, 157, 138, 150, 99, 140],
+    "Orders": [140, 75, 70, 78, 114, 151, 108, 142],
+    "Fills": [140, 72, 67, 76, 82, 78, 94, 186, 148, 135],
+    "System Log": [142, 121, 362],
+    "Rule Test": [148, 100, 92, 90, 141],
+    "Change History": [142, 140, 109, 186, 186, 96],
+    "Getting Started": [184, 532],
+    "Troubleshooting": [160, 480],
+}
 
 
 def decorate(ids, env, init=False):
@@ -16,8 +36,11 @@ def decorate(ids, env, init=False):
         if env == "LIVE"
         else dict(red=0.09, green=0.34, blue=0.61)
     )
-    for k, lines in data.items():
-        sid = ids[k]
+    for k, lines in (data | guides()).items():
+        host = k.removesuffix(" Guide")
+        guide = host != k
+        sid = ids[host]
+        offset = len(data[host][1]) + 1 if guide else 0
         n = len(lines[1])
 
         def area(i, end, j=0, right=n):
@@ -25,8 +48,8 @@ def decorate(ids, env, init=False):
                 sheetId=sid,
                 startRowIndex=i,
                 endRowIndex=end,
-                startColumnIndex=j,
-                endColumnIndex=right,
+                startColumnIndex=j + offset,
+                endColumnIndex=right + offset,
             )
 
         def fmt(r, **kw):
@@ -41,6 +64,9 @@ def decorate(ids, env, init=False):
             )
 
         def size(dim, i, end, px):
+            if dim == "COLUMNS":
+                i += offset
+                end += offset
             out.append(
                 dict(
                     updateDimensionProperties=dict(
@@ -65,38 +91,54 @@ def decorate(ids, env, init=False):
                 )
             )
         )
-        if init:
+        if init or guide:
             out.append(dict(mergeCells=dict(range=area(0, 1), mergeType="MERGE_ALL")))
-            widths = {
-                "Rules": [285, 130, 570, 125],
-                "Rules Guide": [285, 155, 560, 130],
-                "Dashboard": [270, 210, 295, 160],
-                "Master": [145, 145, 160, 160, 210, 205, 170],
-            }.get(k, [270, 750] if n == 2 else [160] * n)
-            for i, w in enumerate(widths):
-                size("COLUMNS", i, i + 1, w)
             fmt(
                 area(0, 1),
                 backgroundColor=accent,
                 textFormat=dict(
-                    bold=True, fontSize=15, foregroundColor=dict(red=1, green=1, blue=1)
+                    bold=True, fontSize=9, foregroundColor=dict(red=1, green=1, blue=1)
                 ),
             )
             fmt(
                 area(1, 2),
                 backgroundColor=pale,
-                textFormat=dict(bold=True, foregroundColor=dark),
+                textFormat=dict(bold=True, fontSize=9, foregroundColor=dark),
             )
-        size(
-            "ROWS",
-            0,
-            max(2, len(lines)),
-            66 if n == 2 or "Guide" in k else 54,
-        )
+        for j, w in enumerate(WIDTHS[k]):
+            size("COLUMNS", j, j + 1, w)
+        if not guide:
+            fmt(dict(sheetId=sid), textFormat=dict(fontSize=9))
+            out[-1]["repeatCell"]["fields"] = "userEnteredFormat.textFormat.fontSize"
+            size("ROWS", 0, 1, 29)
+            size("ROWS", 1, 2, 38)
+            size("ROWS", 2, 1000, 30)
+            if k in ("Master", "Rules"):
+                size("COLUMNS", n, n + 1, 24)
+        if k in (
+            "Dashboard",
+            "Master Guide",
+            "Rules Guide",
+            "Getting Started",
+            "Troubleshooting",
+            "Rules",
+        ):
+            out.append(
+                dict(
+                    autoResizeDimensions=dict(
+                        dimensions=dict(
+                            sheetId=sid,
+                            dimension="ROWS",
+                            startIndex=2,
+                            endIndex=len(lines),
+                        )
+                    )
+                )
+            )
         fmt(area(0, 1000), verticalAlignment="MIDDLE", wrapStrategy="WRAP")
         if k == "Master":
             fmt(area(2, 22), backgroundColor=teal)
-            size("ROWS", 2, 22, 36)
+
         if k == "Rules":
             fmt(area(2, len(lines), 1, 2), backgroundColor=teal)
         if k in ["Master", "Rules"]:
@@ -131,7 +173,7 @@ def decorate(ids, env, init=False):
                 rich = (
                     isinstance(v, str) and " / " in v and any(ord(c) > 44000 for c in v)
                 )
-                if not init and not rich:
+                if not init and not guide and not rich:
                     continue
                 cell = dict(
                     userEnteredValue={
@@ -152,13 +194,13 @@ def decorate(ids, env, init=False):
                         ),
                         dict(
                             startIndex=v.index(" / "),
-                            format=dict(foregroundColor=muted, bold=False, fontSize=10),
+                            format=dict(foregroundColor=muted, bold=False, fontSize=9),
                         ),
                     ]
                 out.append(
                     dict(
                         updateCells=dict(
-                            start=dict(sheetId=sid, rowIndex=i, columnIndex=j),
+                            start=dict(sheetId=sid, rowIndex=i, columnIndex=j + offset),
                             rows=[dict(values=[cell])],
                             fields="userEnteredValue,textFormatRuns",
                         )
@@ -194,7 +236,9 @@ def decorate(ids, env, init=False):
                                         anchorCell=dict(
                                             sheetId=sid,
                                             rowIndex=2 if col != 10 else 16,
-                                            columnIndex=n,
+                                            columnIndex=13
+                                            if k == "Performance"
+                                            else n + 1,
                                         ),
                                         widthPixels=540,
                                         heightPixels=300,
@@ -204,19 +248,6 @@ def decorate(ids, env, init=False):
                         )
                     )
                 )
-        if k in (
-            "Portfolio",
-            "Daily",
-            "Performance",
-            "Orders",
-            "Fills",
-            "Decision Log",
-            "System Log",
-            "Change History",
-            "Rule Test",
-        ):
-            size("COLUMNS", 0, n, 195)
-            size("ROWS", 2, 1000, 38)
         for col in {
             "Portfolio": [2, 3, 4, 5, 6, 7],
             "Daily": [4, 5, 7, 8, 10],
@@ -270,7 +301,7 @@ def decorate(ids, env, init=False):
                                             rowIndex=15,
                                             columnIndex=(j - 1) * 2,
                                         ),
-                                        widthPixels=448,
+                                        widthPixels=342,
                                         heightPixels=265,
                                     )
                                 ),
@@ -297,7 +328,10 @@ def decorate(ids, env, init=False):
                         )
                     )
                 )
-    return out
+    for request in out:
+        if "addChart" in request:
+            request["addChart"]["chart"]["spec"]["titleTextFormat"] = {"fontSize": 9}
+    return sorted(out, key=lambda r: "autoResizeDimensions" in r)
 
 
 if __name__ == "__main__":

@@ -155,9 +155,35 @@ class Test(unittest.TestCase):
     def test_template(self):
         for e in ("PAPER", "LIVE"):
             data = rows(e)
-            self.assertEqual(len(data), 16)
+            self.assertEqual(len(data), 14)
             req = decorate({k: i for i, k in enumerate(data)}, e, True)
             self.assertTrue(all(len(x) == 1 for x in req))
             self.assertEqual(
                 validate(e, data["Master"], data["Rules"])[0]["pause"], "Y"
             )
+
+    def test_inline_guides(self):
+        for env in ("LIVE", "PAPER"):
+            data = rows(env)
+            ids = {k: i for i, k in enumerate(data)}
+            req = decorate(ids, env, True)
+            cells = {}
+            for action in req:
+                if "updateCells" not in action:
+                    continue
+                update = action["updateCells"]
+                address = update["start"]
+                key = (address["sheetId"], address["rowIndex"], address["columnIndex"])
+                cell = update["rows"][0]["values"][0]
+                self.assertNotIn(key, cells)
+                cells[key] = cell["userEnteredValue"]
+                for run in cell.get("textFormatRuns", []):
+                    self.assertEqual(run["format"].get("fontSize", 9), 9)
+            for name, col in [("Master", 8), ("Rules", 5)]:
+                sid = ids[name]
+                self.assertFalse(any(i == sid and c == col - 1 for i, r, c in cells))
+                self.assertEqual(cells[sid, 0, col], {"stringValue": name + " Guide"})
+            for row in range(2, len(data["Rules"])):
+                self.assertEqual(
+                    cells[ids["Rules"], row, 6], {"formulaValue": f"=Rules!B{row + 1}"}
+                )

@@ -42,7 +42,7 @@ def same_deadline(raw, expected):
         return False
 
 
-def active_orders(j, rows, pending, account):
+def active_orders(j, rows, pending, account, mismatch):
     local = {r[0]: r for r in rows}
     seen = set()
     symbols = set()
@@ -87,10 +87,17 @@ def active_orders(j, rows, pending, account):
             "RECONCILE changed broker order",
         )
         count = j.all("select coalesce(sum(n),0) from fills where ref=?", ref)[0][0]
-        check(
-            0 <= count < n and (side != "SELL" or j.book(s)["qty"] >= n - count),
-            "RECONCILE order quantity",
-        )
+        reported = getattr(trade.orderStatus, "filled", None)
+        if (
+            s in j.quarantine
+            or not 0 <= count < n
+            or (reported is not None and reported != count)
+            or (side == "SELL" and j.book(s)["qty"] < n - count)
+        ):
+            mismatch(s)
+            seen.add(ref)
+            symbols.add(s)
+            continue
         j.put(
             "update orders set state=?,perm=? where ref=?",
             "Partial" if count else "Working",

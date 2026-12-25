@@ -99,6 +99,7 @@ class Test(unittest.TestCase):
         api.reconcile.return_value = (10000, 10000)
         api.cache = {"ABC": [SimpleNamespace(conId=1)]}
         api.quotes.return_value = (100, D("100.01"))
+        api.authorize.return_value = None
         api.send.return_value = 5
         sh = Mock()
         sh.read.return_value = self.cfg()

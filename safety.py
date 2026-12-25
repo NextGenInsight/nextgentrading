@@ -1,18 +1,20 @@
 """Order safeguards common to both runners. No network access on import."""
 
+import os
+from datetime import datetime
 import json, re, subprocess, time, threading, sys
 from pathlib import Path
 from decimal import Decimal as D
 from functools import lru_cache
 from engine import check, version
-from journal import day, stamp
+from journal import ET, day, stamp, now
 import order_life
 import fill_notify
 
 HOME = Path(__file__).resolve().parent
 LIMITS = ("orders", "cap", "exposure", "loss", "limit")
 OPEN = "state not in ('Filled','Cancelled','ApiCancelled','Expired','Rejected','VerifiedClosed')"
-MAX_SPREAD = D("0.001")
+QUOTE_DEFAULTS = dict(buy_spread="0.001", sell_spread="0.003", drift="0.003")
 _last = {}
 _lock = threading.Lock()
 
@@ -73,9 +75,33 @@ def machine():
     return version([found, str(HOME)])
 
 
+def require_host_ack():
+    if (
+        not (HOME / "register-primary").is_file()
+        and os.getenv("ACK_SINGLE_HOST") != "YES"
+    ):
+        raise SystemExit(
+            "WARNING: register-primary missing. Confirm one writer per account with ACK_SINGLE_HOST=YES before arming."
+        )
+
+
+def stop_path(env):
+    return Path.home() / ".nextgentrading" / env / "STOP"
+
+
+def quote_limits(obj):
+    values = {}
+    for key, default in QUOTE_DEFAULTS.items():
+        value = D(str(obj.get(key, default)))
+        check(value.is_finite() and value >= 0, "CONFIG " + key)
+        values[key] = value
+    return values
+
+
 def policy(cfg, env):
     c, stocks, _ = cfg
     return dict(
+        **QUOTE_DEFAULTS,
         host=machine(),
         env=env,
         limits={k: str(c[k]) for k in LIMITS},
@@ -132,15 +158,37 @@ def authorize(cfg, env, side, symbol=None):
             "CONFIG symbol approval",
         )
 
+    return quote_limits(approved)
 
-def prices(quote, latest, side):
-    for bid, ask in (quote, latest):
-        check(0 < bid <= ask and (ask - bid) <= bid * MAX_SPREAD, "DATA spread")
+
+class QuoteDrop(ValueError):
+    pass
+
+
+def prices(quote, latest, side, *, limits=None, journal=None, symbol=None):
     check(side in ("BUY", "SELL"), "CONFIG side")
-    price = D(quote[1 if side == "BUY" else 0])
-    check(
-        price.is_finite() and price > 0 and D(str(float(price))) == price, "DATA price"
+    if limits is None:
+        limits = quote_limits({})
+
+    def guard(metric, value, limit):
+        if value > limit:
+            if journal is not None:
+                journal.drop(symbol, side, metric, value, limit)
+            raise QuoteDrop(f"{metric} {value:.8f} > {limit}")
+
+    bid, ask = map(lambda x: D(str(x)), quote)
+    current_bid, current_ask = map(lambda x: D(str(x)), latest)
+    for b, a in ((bid, ask), (current_bid, current_ask)):
+        check(b.is_finite() and a.is_finite() and 0 < b <= a, "DATA quote")
+    price = ask if side == "BUY" else bid
+    check(D(str(float(price))) == price, "DATA price")
+    guard(
+        "spread",
+        max((ask - bid) / bid, (current_ask - current_bid) / current_bid),
+        limits[side.lower() + "_spread"],
     )
+    drift = (current_ask - price if side == "BUY" else price - current_bid) / price
+    guard("drift", drift, limits["drift"])
     return price
 
 
@@ -196,19 +244,67 @@ def balances(data, account, *, simulated=False):
     return number("NetLiquidation", unit) / fx, min(funds), fx
 
 
-def resolve(j, ib, account, pending, env):
+def aged(ts, checked_at=None):
+    try:
+        submitted = datetime.strptime(ts, "%Y-%m-%d %H:%M:%S").replace(tzinfo=ET)
+    except (ValueError, TypeError):
+        return False
+    return (checked_at or now()).timestamp() - submitted.timestamp() >= 300
+
+
+def related(item, ref, perm):
+    return item.orderRef == ref or bool(perm and getattr(item, "permId", None) == perm)
+
+
+def absent(ref, perm, pending, completed, executions):
+    return (
+        bool(perm and perm > 0)
+        and not any(related(t.order, ref, perm) for t in [*pending, *completed])
+        and not any(related(f.execution, ref, perm) for f in executions)
+    )
+
+
+def isolate(j, env, s, reason):
+    check(bool(s), "RECONCILE unknown symbol")
+    if s not in j.quarantine:
+        j.quarantine.add(s)
+        j.log("QUARANTINE", f"{s} {reason}")
+        alert(env, f"종목 격리 {s} / {reason}")
+
+
+def log_gtd(j, trades):
+    for t in trades:
+        o = t.order
+        if getattr(o, "tif", None) == "GTD" or j.all(
+            "select 1 from limits_log where ref=? and tif='GTD'", o.orderRef
+        ):
+            j.raw("GTD", o.orderRef, dict(tif=o.tif, goodTillDate=o.goodTillDate))
+
+
+def resolve(j, ib, account, pending, env, executions=None, checked_at=None):
     rows = j.all("select ref,s,side,n,cid,perm from orders where " + OPEN)
-    rows = order_life.active_orders(j, rows, pending, account)
+    log_gtd(j, pending)
+    rows = order_life.active_orders(
+        j,
+        rows,
+        pending,
+        account,
+        lambda sym: isolate(j, env, sym, "partial quantity mismatch"),
+    )
     if not rows:
         return
     completed = ib.reqCompletedOrders(apiOnly=True)
+    check(ib.isConnected(), "ACCOUNT disconnected")
+    log_gtd(j, completed)
     for ref, s, side, n, cid, perm in rows:
+        submitted, previous = j.all("select ts,state from orders where ref=?", ref)[0]
+        check(
+            previous != "Unconfirmed" or (perm and perm > 0), "PENDING unverified order"
+        )
+        if s in j.quarantine:
+            continue
         count = j.all("select coalesce(sum(n),0) from fills where ref=?", ref)[0][0]
-        matches = [
-            t
-            for t in completed
-            if t.order.orderRef == ref and t.order.account == account
-        ]
+        matches = [t for t in completed if related(t.order, ref, perm)]
         state = None
         local = j.all("select state,qty from evidence where ref=?", ref)
         if matches:
@@ -216,12 +312,16 @@ def resolve(j, ib, account, pending, env):
             t = matches[0]
             o = t.order
             check(
-                t.contract.conId == cid
+                o.account == account
+                and o.orderRef == ref
+                and t.contract.conId == cid
                 and o.action == side
-                and (not perm or o.permId == perm)
-                and o.filledQuantity == count,
+                and (not perm or o.permId == perm),
                 "RECONCILE final quantity",
             )
+            if o.filledQuantity != count:
+                isolate(j, env, s, "completed quantity mismatch")
+                continue
             state = t.orderStatus.status
             if local == [("Rejected", count)] and state in (
                 "Inactive",
@@ -232,7 +332,36 @@ def resolve(j, ib, account, pending, env):
         else:
             if local:
                 state, qty = local[0]
-                check(qty == count, "RECONCILE missing fills")
+                if qty != count:
+                    isolate(j, env, s, "execution quantity mismatch")
+                    continue
+            elif previous in ("Inactive", "PendingSubmit", "PreSubmitted"):
+                state = previous
+            elif count and count < n:
+                # A partially filled order is never inferred to have expired.
+                if executions is None:
+                    executions = ib.reqExecutions()
+                qty = sum(
+                    f.execution.shares
+                    for f in executions
+                    if related(f.execution, ref, perm)
+                )
+                if qty != count:
+                    isolate(j, env, s, "partial quantity mismatch")
+                else:
+                    j.put("update orders set state='Partial' where ref=?", ref)
+                continue
+            elif perm and aged(submitted, checked_at):
+                if executions is None:
+                    executions = ib.reqExecutions()
+                check(ib.isConnected(), "ACCOUNT disconnected")
+                if absent(ref, perm, pending, completed, executions):
+                    state = "Cancelled"
+        if state == "Inactive" and aged(submitted, checked_at):
+            state = "Rejected"
+        if state == "Partial" and 0 < count < n:
+            j.put("update orders set state='Partial' where ref=?", ref)
+            continue
         check(
             state in ("Cancelled", "ApiCancelled", "Expired", "Rejected"),
             "PENDING unverified order",
@@ -267,6 +396,14 @@ def evidence(j, trade):
     codes = {item.errorCode for item in trade.log if item.errorCode}
     if 201 in codes:
         state = "Rejected"
+    elif st.status == "Submitted":
+        j.put(
+            "delete from evidence where ref=? and state in ('Inactive','PreSubmitted','PendingSubmit')",
+            o.orderRef,
+        )
+        return
+    elif st.status in ("Inactive", "PreSubmitted", "PendingSubmit"):
+        state = st.status
     elif st.status in ("Cancelled", "ApiCancelled", "Expired") and codes <= {202}:
         state = st.status
     else:

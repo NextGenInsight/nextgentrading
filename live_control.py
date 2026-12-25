@@ -50,6 +50,8 @@ def display(sh, cfg, reason, connection):
 
 
 def watch():
+    if "--arm" in sys.argv[1:]:
+        safety.require_host_ack()
     os.umask(0o077)
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     lock = (ROOT / "run.lock").open("a")
@@ -60,7 +62,7 @@ def watch():
     key = os.environ["GOOGLE_APPLICATION_CREDENTIALS"]
     live = Sheets("LIVE", key, os.environ["LIVE_SHEET"])
     sh = LiveControls(
-        live, Sheets("PAPER", key, os.environ["PAPER_SHEET"]), ROOT / "STOP"
+        live, Sheets("PAPER", key, os.environ["PAPER_SHEET"]), safety.stop_path("LIVE")
     )
     j = api = None
     if not approved and (ROOT / "journal.sqlite3").is_file():
@@ -102,7 +104,7 @@ def watch():
                     if str(ex) != "PAPER ON":
                         raise
             reason = state(cfg, approved, permitted)
-            if (ROOT / "STOP").exists():
+            if (safety.stop_path("LIVE")).exists():
                 reason = "LOCAL STOP"
             if reason != "READY" and cfg[0]["trade"] == "Y":
                 safety.alert("LIVE", "거래 차단 " + reason)

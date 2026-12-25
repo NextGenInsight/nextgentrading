@@ -52,8 +52,10 @@ class Guards(unittest.TestCase):
         self.j.record("r", "e", "ABC", "BUY", 1, D(11), D(1), day() + " 10:00:00", 1)
         self.trade.orderStatus.status = "Expired"
         self.ib.reqCompletedOrders.return_value = [self.trade]
-        with self.assertRaises(ValueError):
+        with patch("safety.alert"):
             self.resolve()
+        self.assertEqual(self.j.quarantine, {"ABC"})
+        self.j.quarantine.clear()
         self.order.filledQuantity = 1
         self.resolve()
         self.assertEqual(self.state(), "Expired")
@@ -69,7 +71,7 @@ class Guards(unittest.TestCase):
         alert.assert_called_once()
 
     def test_unknown_doesnt_clear(self):
-        for status in ("Inactive", "PendingCancel", "Submitted"):
+        for status in ("PendingCancel", "Submitted", "PreSubmitted", "PendingSubmit"):
             self.trade.orderStatus.status = status
             self.ib.reqCompletedOrders.return_value = [self.trade]
             with self.assertRaises(ValueError):
@@ -117,7 +119,9 @@ class Guards(unittest.TestCase):
         b.hours = {"ABC": f"{key}:0930-{key}:1600"}
         b.snap = {"ABC": [now() - timedelta(seconds=920)]}
         for side, price in [("BUY", "100.03"), ("SELL", "100.01")]:
-            p = safety.prices((D("100.01"), D("100.03")), (D("99"), D("99.02")), side)
+            p = safety.prices(
+                (D("100.01"), D("100.03")), (D("99.98"), D("100.02")), side
+            )
             expiry = (
                 ""
                 if side == "BUY"

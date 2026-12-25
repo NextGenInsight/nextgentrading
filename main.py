@@ -21,6 +21,9 @@ from sheets import Sheets, LiveControls
 def submit(j, api, sh, config, s, n, side, ref, low, quote, end):
     c, stocks, v = config
     equity, cash = api.reconcile(j)
+    if s in j.quarantine or (side == "BUY" and j.quarantine):
+        j.log("SKIP", f"{s} {side} quarantine")
+        return False
     loss = safety.baseline(j, equity, api.daily_pnl)
     check(
         side != "BUY"
@@ -36,8 +39,13 @@ def submit(j, api, sh, config, s, n, side, ref, low, quote, end):
         0 <= (now() - end).total_seconds() < 60,
         "DATA signal expired",
     )
-    price = safety.prices(quote, api.quotes(s), side)
-    api.authorize(config, side, s)
+    limits = api.authorize(config, side, s)
+    try:
+        price = safety.prices(
+            quote, api.quotes(s), side, limits=limits, journal=j, symbol=s
+        )
+    except safety.QuoteDrop:
+        return False
     check(
         not j.all("select ref from orders where s=? and " + safety.OPEN, s),
         "PENDING same symbol",
@@ -78,6 +86,7 @@ def submit(j, api, sh, config, s, n, side, ref, low, quote, end):
     perm = api.send(s, n, side, ref, price, j, expiry)
     j.put("update orders set perm=? where ref=?", perm, ref)
     j.log("ORDER", f"{ref} {side} LMT {price} {tif} {expiry}")
+    return True
 
 
 def local_data_error(api, exc):
@@ -93,6 +102,7 @@ def cycle(j, api, sh, config):
     c, stocks, v = config
     j.settings(config)
     check(all(x[3] == "PASS" for x in scenarios(config)), "CONFIG tests")
+    j.quarantine.clear()
     eq, cash = api.reconcile(j)
     loss = safety.baseline(j, eq, api.daily_pnl)
     attempts = j.all(
@@ -111,6 +121,8 @@ def cycle(j, api, sh, config):
     active = [s for s, b in books.items() if b["qty"] or stocks.get(s, ["N"])[0] == "Y"]
     failed = {}
     for s in active:
+        if s in j.quarantine:
+            continue
         try:
             api.subscribe(s, j)
         except Exception as exc:
@@ -124,6 +136,7 @@ def cycle(j, api, sh, config):
         if c["pause"] == "Y"
         else "Blocked"
         if mode != "ARMED"
+        or j.quarantine
         or not active
         or loss >= c["loss"]
         or attempts >= c["orders"]
@@ -137,6 +150,11 @@ def cycle(j, api, sh, config):
         n = b["qty"]
         cost = b["cost"]
         stock = stocks.get(s, ("N", 1, 1, 0, 0))
+        if s in j.quarantine:
+            portfolio.append(
+                [s, n, cost, "", "", None, "", "", b["streak"], "Quarantined"]
+            )
+            continue
         if s not in active:
             portfolio.append([s, 0, 0, None, 0, 0, None, None, 0, "Disabled"])
             continue
@@ -205,6 +223,8 @@ def cycle(j, api, sh, config):
                         attempts,
                         key,
                     )
+                    if side == "BUY" and j.quarantine:
+                        side, reason = "WAIT", "Quarantine"
                     action = (
                         side if mode == "ARMED" or side == "WAIT" else "SIM " + side
                     )
@@ -224,7 +244,7 @@ def cycle(j, api, sh, config):
                     )
                     if side != "WAIT" and mode == "ARMED":
                         submitting = True
-                        submit(
+                        sent = submit(
                             j,
                             api,
                             sh,
@@ -237,18 +257,21 @@ def cycle(j, api, sh, config):
                             (bid, ask),
                             end,
                         )
-                        sh.write(
-                            {
-                                "Dashboard!B9": [["Checking"]],
-                                "Dashboard!B3:B6": [
-                                    ["ORDER SENT"],
-                                    [stamp()],
-                                    [v],
-                                    ["Await reconciliation"],
-                                ],
-                            }
-                        )
-                        return
+                        if sent:
+                            sh.write(
+                                {
+                                    "Dashboard!B9": [["Checking"]],
+                                    "Dashboard!B3:B6": [
+                                        ["ORDER SENT"],
+                                        [stamp()],
+                                        [v],
+                                        ["Await reconciliation"],
+                                    ],
+                                }
+                            )
+                            return
+                        reason = "Submission skipped"
+                        submitting = False
             portfolio.append(
                 [
                     s,
@@ -296,6 +319,8 @@ def cycle(j, api, sh, config):
             )
     if failed:
         status = "DATA CHECK"
+    if j.quarantine:
+        status = "QUARANTINE"
     if status != "OPEN":
         buying = "Paused" if c["pause"] == "Y" else "Blocked"
     totals = dict(
@@ -382,6 +407,8 @@ def main():
     p.add_argument("--version")
     args = p.parse_args()
     env = args.env
+    if args.command == "run" and args.arm is not None:
+        safety.require_host_ack()
     sid = os.environ[env + "_SHEET"]
     key = os.environ["GOOGLE_APPLICATION_CREDENTIALS"]
     check(
@@ -406,7 +433,9 @@ def main():
     if args.command == "run":
         if env == "LIVE" and args.arm:
             sh = LiveControls(
-                sh, Sheets("PAPER", key, os.environ["PAPER_SHEET"]), root / "STOP"
+                sh,
+                Sheets("PAPER", key, os.environ["PAPER_SHEET"]),
+                safety.stop_path(env),
             )
         return run(args, sh, j, account)
     if args.command == "export":
@@ -414,6 +443,7 @@ def main():
             "daily",
             "decisions",
             "orders",
+            "quote_drops",
             "limits_log",
             "order_expiry",
             "fills",

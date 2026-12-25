@@ -71,7 +71,7 @@ python main.py PAPER run --once
 
 Check PAPER Dashboard for `MONITOR` in B3 and an updated timestamp in B4. If you see `BLOCKED`, consult Troubleshooting. A blank Master does not test quotes. Verify them during market hours after adding a symbol.
 
-Use `python main.py PAPER run` for continuous monitoring. Neither command sends orders. Stop with Ctrl+C. Use one process and one host per account. Do not share an account with another engine, including a previous version. Use a fresh, flat account with no unrelated executions. Imported positions, foreign-currency commissions, outside trades and unresolved orders require manual reconciliation and can block the entire loop. Never discard an existing journal to clear a block.
+Use `python main.py PAPER run` for continuous monitoring. Neither command sends orders. Stop with Ctrl+C. Use one process and one host per account. Do not share an account with another engine, including a previous version. Use a fresh, flat account with no unrelated executions. Account failures and unresolved order identities block all orders. Symbol discrepancies are isolated as described below. Never discard an existing journal to clear a block.
 
 ### 4. Review signals on PAPER
 
@@ -85,8 +85,25 @@ Order transmission requires a separate explicit local startup flag matching the 
 
 * **Rules B4 = Y** blocks new buys after refresh. B5 controls sells independently. B3=N disables both. No process restart for these edits. The loop sleeps up to 25 seconds between completed checks and re-reads both inputs before sending. Network and broker calls add latency. An edit after the last read can race with submission. A timeout does not prove an order failed.
 * Check Dashboard B4 (ET time), B5 (validated version) and B6 (buying state). A stale dashboard is inconclusive. To stop urgently, stop the local process, inspect TWS and manage outstanding orders directly. Neither a pause nor a shutdown cancels orders or liquidates holdings.
-* A pending, canceled, partial or ambiguous order may lock the installation. Preserve the journal and compare order references, executions and account positions with the broker. There is no automatic override. Reconcile manually before restart.
 * Back up the entire private ~/.nextgentrading directory with the process stopped. Restore only to the same account, environment and sheet. CSV exports are private records, not a database restore.
+
+Both armed entry points exit immediately unless the private `register-primary` helper is present or you explicitly set `ACK_SINGLE_HOST=YES`. Set it only after confirming that one machine controls the account. This acknowledgement does not coordinate machines or replace the arm flag or PAPER interlock. The only STOP file is `~/.nextgentrading/<ENV>/STOP`, where `<ENV>` is `PAPER` or `LIVE`. It blocks new submissions while present. It does not cancel existing orders.
+
+| Evidence | Automatic handling | Operator action |
+|---|---|---|
+| Confirmed cancellation, expiry or rejection with matching fills | Close the remaining order and keep all fills. | None if the account reconciles. |
+| Positive permId, at least five minutes since submission, no open or completed order and no executions or recorded fills | Mark Cancelled without sending a cancellation or replaying the signal. | Check the broker if its history is incomplete. |
+| Inactive, absent from open orders for a submission at least five minutes old | Mark Rejected even without error 201. | Review the order error log. |
+| Unconfirmed without permId, incomplete evidence, PendingSubmit or PreSubmitted | No inferred closure. A verified working order reserves its symbol. An ambiguous order blocks trading. | Check TWS and the journal. Never infer cancellation from a timeout alone. |
+| Matching partial quantity | Keep Partial until completion or confirmed termination. | Do not resubmit the balance. |
+| Unknown fill, position difference or partial quantity mismatch | Quarantine that symbol for both sides, alert, and suspend all new buys for this cycle. Other symbols can still sell. | Reconcile the discrepancy. Checks repeat each cycle. |
+| Wrong account or unavailable account values | Block all submissions. | Restore the correct connection and verify balances. |
+
+Stop the runner, back up its journal and inspect `python manage.py PAPER pending`. After verifying broker records use `python manage.py PAPER close --ref REF --filled N --confirm CONFIRM-CLOSED-REF`, substituting the exact reference twice. For LIVE replace PAPER with LIVE. Same-day closure requires zero fills, a positive permId, five minutes elapsed and a read-only check of open orders, completed API orders and executions. Set the environment's account, sheet ID and IB_PORT for the bound account. Any contrary evidence or failed query prevents closure. Prior sessions retain the statement quantity check and GTD expiry guard. Successful closure writes VerifiedClosed and an events audit record. The command never sends orders.
+
+### Local execution checks
+
+The top-level fields in `<ENV>.limits.json` default to `buy_spread=0.001`, `sell_spread=0.003` and `drift=0.003`. Existing approvals use these defaults for missing fields. Reapproval preserves custom values. The maximum of decision and latest (ask − bid) / bid is checked against the side's limit. Adverse drift is (latest ask − limit) / limit for buys and (limit − latest bid) / limit for sells. Only values above a threshold drop the signal. The limit price stays unchanged. Inspect QUOTE DROP events and the exported quote_drops counters by symbol, side and metric. GTD and FX events record broker values. Order error events retain the code and first 160 characters locally in the journal. The error notification contains only the code.
 
 ## Controlled promotion
 

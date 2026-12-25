@@ -27,6 +27,9 @@ def day():
 
 class Journal:
     def __init__(self, path, identity):
+        self.quarantine = set()
+        self.error_times = {}
+        self._raw = {}
         self.db = sqlite3.connect(path)
         self.db.executescript("""
   create table if not exists fill_outbox(eid text primary key,env text,message text,attempts integer default 0,retry real default 0,sent real);
@@ -35,6 +38,7 @@ class Journal:
   create table if not exists limits_log(ref primary key,price,tif);
   create table if not exists binding(identity text primary key);
   create table if not exists settings(ts,ver,config);
+  create table if not exists quote_drops(s text,side text,metric text,n integer,primary key(s,side,metric));
   create table if not exists events(ts,event,info);
   create table if not exists decisions(ts,s,price,bid,qty,side,reason,ver,ref primary key,net,bar);
   create table if not exists orders(ts,s,side,n,state,ref primary key,perm,ver,low,cid);
@@ -73,6 +77,34 @@ class Journal:
 
     def log(self, event, msg):
         self.put("insert into events values(?,?,?)", stamp(), event, msg)
+
+    def raw(self, kind, key, fields):
+        value = json.dumps(fields, default=str)
+        if self._raw.get((kind, key)) != value:
+            self.log(kind, f"{key} {value}")
+            self._raw[kind, key] = value
+
+    def drop(self, s, side, metric, value, limit):
+        with self.db:
+            self.db.execute(
+                """insert into quote_drops values(?,?,?,1)
+                on conflict(s,side,metric) do update set n=n+1""",
+                (s, side, metric),
+            )
+            count = self.all(
+                "select n from quote_drops where s=? and side=? and metric=?",
+                s,
+                side,
+                metric,
+            )[0][0]
+            self.db.execute(
+                "insert into events values(?,?,?)",
+                (
+                    stamp(),
+                    "QUOTE DROP",
+                    f"{s} {side} {metric}={value} limit={limit} count={count}",
+                ),
+            )
 
     def settings(self, config):
         c, stocks, v = config

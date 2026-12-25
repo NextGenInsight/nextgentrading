@@ -98,7 +98,7 @@ class Test(unittest.TestCase):
         api = Mock(armed=True)
         api.reconcile.return_value = (10000, 10000)
         api.cache = {"ABC": [SimpleNamespace(conId=1)]}
-        api.quotes.return_value = (100, 101)
+        api.quotes.return_value = (100, D("100.01"))
         api.send.return_value = 5
         sh = Mock()
         sh.read.return_value = self.cfg()
@@ -112,13 +112,12 @@ class Test(unittest.TestCase):
             "BUY",
             "ref",
             90,
-            (100, 101),
+            (100, D("100.01")),
             now(),
         )
         submit(*args)
-        import sqlite3
 
-        with self.assertRaises(sqlite3.IntegrityError):
+        with self.assertRaisesRegex(ValueError, "PENDING same symbol"):
             submit(*args)
         api.send.assert_called_once()
         f = ("ref", "id", "ABC", "BUY", 1, D(100), D(1), day() + " 10:00:00", 1)

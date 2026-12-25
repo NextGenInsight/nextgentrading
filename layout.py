@@ -215,7 +215,7 @@ start = [
     ],
     [
         "09   Risk / 위험",
-        "Market orders may fill beyond estimates. No automatic stop loss. / 시장가 체결액은 예상과 다를 수 있으며 자동 손절은 없습니다.",
+        "DAY buy / GTD sell. 지정가 매수는 당일, 매도는 다음 거래일 정규장 마감까지. 자동 손절 없음.",
     ],
 ]
 trouble = [

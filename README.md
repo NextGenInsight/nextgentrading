@@ -60,7 +60,7 @@ Log into **Paper Trading** in TWS or IB Gateway. In TWS open **Global Configurat
 
 Replace the account and port below with the values from your paper session. TWS defaults to `7497` for PAPER. Check the actual socket port in your app, especially if using Gateway. [IBKR port guide](https://www.interactivebrokers.com/support/faq/content/api-connect-paper-trading-account-29950139)
 
-Use a unique client ID and confirm US equities permissions, USD account reporting and real-time API data access.
+Use a unique client ID and confirm US equities permissions, USD or EUR base reporting with USD funds and real-time API data access.
 
 ```sh
 export PAPER_ACCOUNT='replace-with-DU-account'
@@ -79,7 +79,7 @@ In Master enter Enabled, Symbol, Buy Qty, Sell Qty, Net Target, Max Shares, Rebo
 
 ### 5. Understand order permissions
 
-Order transmission requires a separate explicit local startup flag matching the selected environment (`--arm ENABLE-PAPER` for paper, `--arm ENABLE-LIVE` for live), broker write access, matching account, B3=Y and all checks. LIVE additionally needs LIVE_ACCOUNT and its own IB_PORT. Do not arm until paper results, outages, fees and reconnection handling have been independently verified. An armed process can send market orders. Losses can exceed configured estimates.
+Order transmission requires a separate explicit local startup flag matching the selected environment (`--arm ENABLE-PAPER` for paper, `--arm ENABLE-LIVE` for live), broker write access, matching account, B3=Y and all checks. LIVE additionally needs LIVE_ACCOUNT and its own IB_PORT. Do not arm until paper results, outages, fees and reconnection handling have been independently verified. Review local limits with `python manage.py PAPER limits` and approve the displayed version with `python manage.py PAPER approve --version VERSION` before arming. Repeat separately for LIVE. Approval binds the installation to this machine and directory. Buy limits at the decision ask expire at the regular close (DAY). Sell limits at the decision bid expire at the following trading session’s close (GTD). Working orders remain active when paused. Telegram delivery requires a private telegram-transport executable in the installation directory. Losses can exceed configured estimates.
 
 ## Stop, resume and recover
 
@@ -124,3 +124,11 @@ The public tools use your own credentials and local environment variables. They 
 | journal.py | Position reconciliation inputs, snapshots and reports |
 | Menu.gs | Optional bound Apps Script for pause controls and navigation |
 | live_control.py, preflight.py | LIVE settings monitor and read-only account checks |
+
+## Optional Telegram notifications
+
+Supply a private executable named `telegram-transport` in the project directory. It receives one UTF-8 message on standard input. Return exit code zero and print `OK` only after successful delivery. Keep tokens, recipients and the executable outside version control. The engine queues execution and cancellation receipts in the local journal and retries failed sends. A lost acknowledgement can cause duplicate delivery. Without a transport the engine can still run, but Telegram messages will not be sent.
+
+For a combined daily summary, schedule `python close_report.py` every five minutes with both sheet IDs in the environment. The job reads the local journals without connecting to IBKR. It becomes due 25 minutes after the regular close, includes links to both sheets, and retries up to seven days of missed reports after activation. The [NYSE reporting calendar](https://www.nyse.com/trade/hours-calendars) covers 2026–2028. Review it for unscheduled closures and update it before 2029.
+
+Local approval checks the installation directory and the macOS platform UUID or Linux machine ID. An optional private `register-primary` executable can enforce a shared host registry at approval time. Without that integration, independent installations can approve themselves. Keep one writer per account.

@@ -1,0 +1,70 @@
+import sqlite3, tempfile, unittest
+from pathlib import Path
+from unittest.mock import patch, Mock
+from decimal import Decimal as D
+from journal import Journal
+import fill_notify
+
+
+class Receipts(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "test.db"
+        self.j = Journal(self.path, ["PAPER", "mock"])
+        self.addCleanup(self.j.db.close)
+        self.j.put(
+            "insert into orders values('t','NVDA','BUY',3,'Unconfirmed','ref',1,'v',1,1)"
+        )
+        self.f = (
+            "ref",
+            "e1",
+            "NVDA",
+            "BUY",
+            1,
+            D("123.45"),
+            D("0.25"),
+            "2026-12-24 10:30:01",
+            1,
+        )
+
+    def test_partial(self):
+        self.j.record(*self.f)
+        self.j.record(*self.f)
+        self.j.record("ref", "e2", "NVDA", "BUY", 2, D("123.47"), *self.f[6:])
+        rows = self.j.all("select message from fill_outbox order by rowid")
+        self.assertEqual(len(rows), 2)
+        self.assertIn("NVDA 매수 부분체결", rows[0][0])
+        self.assertIn("누적 1/3주", rows[0][0])
+        self.assertIn("총액 USD 246.94", rows[1][0])
+        self.assertIn("누적 3/3주", rows[1][0])
+        self.assertIn("주당 USD 123.47", rows[1][0])
+
+    def test_sell(self):
+        msg = fill_notify.receipt(
+            "LIVE", self.f[7], "TSLA", "SELL", 5, D("124.125"), 5, 5
+        )
+        self.assertIn("[LIVE] TSLA 매도 전량체결", msg)
+        self.assertIn("주당 USD 124.125", msg)
+        self.assertIn("총액 USD 620.625", msg)
+
+    @patch("fill_notify.subprocess.run")
+    def test_restart(self, run):
+        self.j.record(*self.f)
+        db = sqlite3.connect(self.path)
+        self.addCleanup(db.close)
+        run.return_value = Mock(returncode=1, stdout="FAIL")
+        self.assertFalse(fill_notify.deliver(db, "LIVE"))
+        self.assertTrue(fill_notify.deliver(db, "PAPER"))
+        self.assertFalse(fill_notify.deliver(db, "PAPER"))
+        self.j.put("update fill_outbox set retry=0")
+        run.return_value = Mock(returncode=0, stdout="OK\n")
+        self.assertTrue(fill_notify.deliver(db, "PAPER"))
+        self.j.record(*self.f)
+        self.assertFalse(fill_notify.deliver(db, "PAPER"))
+        self.assertEqual(run.call_count, 2)
+
+    def test_rollback(self):
+        with self.assertRaises(ValueError):
+            self.j.record(*self.f[:4], 4, *self.f[5:])
+        self.assertFalse(self.j.all("select * from fill_outbox"))

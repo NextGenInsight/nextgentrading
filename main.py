@@ -9,6 +9,8 @@ import time
 from decimal import Decimal as D
 from pathlib import Path
 
+import safety
+import order_life
 from broker import Broker
 from engine import basis, check, decide, permitted, scenarios, version
 from journal import Journal, day, now, stamp
@@ -19,11 +21,11 @@ from sheets import Sheets, LiveControls
 def submit(j, api, sh, config, s, n, side, ref, low, quote, end):
     c, stocks, v = config
     equity, cash = api.reconcile(j)
-    start = D(j.all("select start from equity where day=?", day())[0][0])
+    loss = safety.baseline(j, equity, api.daily_pnl)
     check(
         side != "BUY"
         or (
-            max(0, start - equity) < c["loss"]
+            loss < c["loss"]
             and cash >= (quote[1] * n + c["fee"]) * (1 + c["buffer"] / 100)
         ),
         "ACCOUNT limits",
@@ -31,26 +33,60 @@ def submit(j, api, sh, config, s, n, side, ref, low, quote, end):
     current = sh.read()
     check(permitted(v, current, side, api.armed), "CONFIG changed before send")
     check(
-        0 <= (now() - end).total_seconds() < 60 and api.quotes(s) == quote,
-        "DATA quote changed",
+        0 <= (now() - end).total_seconds() < 60,
+        "DATA signal expired",
     )
+    price = safety.prices(quote, api.quotes(s), side)
+    api.authorize(config, side, s)
+    check(
+        not j.all("select ref from orders where s=? and " + safety.OPEN, s),
+        "PENDING same symbol",
+    )
+    if side == "BUY":
+        reserve = order_life.reserved(j, c)
+        held = sum(
+            j.book(sym)["cost"] for (sym,) in j.all("select distinct s from fills")
+        )
+        estimate = (price * n + c["fee"]) * (1 + c["buffer"] / 100)
+        check(
+            estimate + reserve <= cash and held + reserve + estimate <= c["cap"],
+            "ACCOUNT reserved buys",
+        )
+    else:
+        check(j.book(s)["qty"] >= n, "RECONCILE insufficient shares")
+    tif = "DAY" if side == "BUY" else "GTD"
+    expiry = "" if side == "BUY" else order_life.next_close(api.hours[s], now().date())
     # A durable reservation before transmission prevents replay on timeout/restart.
-    j.put(
-        "insert into orders values(?,?,?,?,?,?,?,?,?,?)",
-        stamp(),
-        s,
-        side,
-        n,
-        "Unconfirmed",
-        ref,
-        None,
-        v,
-        low,
-        api.cache[s][0].conId,
-    )
-    perm = api.send(s, n, side, ref)
+    with j.db:
+        j.db.execute(
+            "insert into orders values(?,?,?,?,?,?,?,?,?,?)",
+            (
+                stamp(),
+                s,
+                side,
+                n,
+                "Unconfirmed",
+                ref,
+                None,
+                v,
+                str(low),
+                api.cache[s][0].conId,
+            ),
+        )
+        j.db.execute("insert into limits_log values(?,?,?)", (ref, str(price), tif))
+        j.db.execute("insert into order_expiry values(?,?)", (ref, expiry))
+    perm = api.send(s, n, side, ref, price, j, expiry)
     j.put("update orders set perm=? where ref=?", perm, ref)
-    j.log("ORDER", ref)
+    j.log("ORDER", f"{ref} {side} LMT {price} {tif} {expiry}")
+
+
+def local_data_error(api, exc):
+    return api.ib.isConnected() and (
+        isinstance(exc, ValueError)
+        and str(exc).startswith("DATA ")
+        or isinstance(exc, TimeoutError)
+        or getattr(exc, "code", None) in (162, 200, 354, 10167, 10168)
+    )
 
 
 def cycle(j, api, sh, config):
@@ -58,9 +94,7 @@ def cycle(j, api, sh, config):
     j.settings(config)
     check(all(x[3] == "PASS" for x in scenarios(config)), "CONFIG tests")
     eq, cash = api.reconcile(j)
-    j.put("insert or ignore into equity values(?,?,?)", day(), eq, eq)
-    j.put("update equity set last=? where day=?", eq, day())
-    loss = max(0, D(j.all("select start from equity where day=?", day())[0][0]) - eq)
+    loss = safety.baseline(j, eq, api.daily_pnl)
     attempts = j.all(
         "select count(*) from orders where side='BUY' and substr(ts,1,10)=?", day()
     )[0][0]
@@ -68,10 +102,21 @@ def cycle(j, api, sh, config):
         s for (s,) in j.all("select distinct s from fills") if j.book(s)["qty"]
     }
     books = {s: j.book(s) for s in sorted(symbols)}
-    total = sum(x["cost"] for x in books.values())
+    waiting = {
+        sym: side
+        for sym, side in j.all("select s,side from orders where " + safety.OPEN)
+    }
+    reserve = order_life.reserved(j, c)
+    total = sum(x["cost"] for x in books.values()) + reserve
     active = [s for s, b in books.items() if b["qty"] or stocks.get(s, ["N"])[0] == "Y"]
+    failed = {}
     for s in active:
-        api.subscribe(s, j)
+        try:
+            api.subscribe(s, j)
+        except Exception as exc:
+            if not local_data_error(api, exc):
+                raise
+            failed[s] = exc
     api.ib.sleep(1)
     mode = "ARMED" if api.armed and c["trade"] == "Y" else "MONITOR"
     buying = (
@@ -88,122 +133,179 @@ def cycle(j, api, sh, config):
     status = "IDLE"
     feed = "—"
     portfolio = []
-    for s, b in books.items():
+    for s, b in sorted(books.items(), key=lambda item: not item[1]["qty"]):
         n = b["qty"]
         cost = b["cost"]
         stock = stocks.get(s, ("N", 1, 1, 0, 0))
         if s not in active:
             portfolio.append([s, 0, 0, None, 0, 0, None, None, 0, "Disabled"])
             continue
-        bounds = api.cache[s][3]
-        if not bounds or not bounds[0] <= now() < bounds[1]:
-            if status != "PENDING":
-                status = "CLOSED"
-            old = j.all(
-                "select value,pnl from daily where s=? order by day desc limit 1", s
-            )
-            mark = api.closing_price(s)
-            if mark:
-                status = "CLOSE CHECKED" if status != "PENDING" else status
-                old = [(mark * n, mark * n - cost)]
-            else:
-                status = "PENDING"
-            if n and not old:
-                raise ValueError("DATA no closing mark")
-            value, pnl = map(D, old[0]) if n else (0, 0)
+        submitting = False
+        try:
+            if s in failed:
+                raise failed[s]
+            bounds = api.cache[s][3]
+            if not bounds or not bounds[0] <= now() < bounds[1]:
+                if status != "PENDING":
+                    status = "CLOSED"
+                old = j.all(
+                    "select value,pnl from daily where s=? order by day desc limit 1", s
+                )
+                mark = api.closing_price(s)
+                if mark:
+                    status = "CLOSE CHECKED" if status != "PENDING" else status
+                    old = [(mark * n, mark * n - cost)]
+                else:
+                    status = "PENDING"
+                if n and not old:
+                    raise ValueError("DATA no closing mark")
+                value, pnl = map(D, old[0]) if n else (0, 0)
+                portfolio.append(
+                    [
+                        s,
+                        n,
+                        cost,
+                        None,
+                        value,
+                        pnl,
+                        None,
+                        None,
+                        b["streak"],
+                        "Regular close" if mark else "Last mark",
+                    ]
+                )
+                continue
+            status = "OPEN"
+            feed = "REAL-TIME"
+            bid, ask = api.quotes(s)
+            q = min(n, stock[2])
+            target = (basis(b, q) + stock[3] + c["fee"]) / q if q else None
+            drop = b["avg"] * (1 - c["drop"] / 100) if b["avg"] else None
+            reason = "Pending " + waiting[s] if s in waiting else "Await next bar"
+            if s not in waiting and (
+                (now() - bounds[0]).total_seconds() >= 1200
+                and now().minute % 5 == 0
+                and now().second >= 3
+            ):
+                bars, end = api.bars(s)
+                key = end.strftime("%Y-%m-%d %H:%M:%S")
+                ref = "NG" + version([sh.env, s, key])
+                if not j.all("select ref from decisions where ref=?", ref):
+                    bid, ask = api.quotes(s)
+                    side, reason, net = decide(
+                        c,
+                        stock,
+                        b,
+                        bars,
+                        bid,
+                        ask,
+                        total,
+                        cash - reserve,
+                        loss,
+                        attempts,
+                        key,
+                    )
+                    action = (
+                        side if mode == "ARMED" or side == "WAIT" else "SIM " + side
+                    )
+                    j.put(
+                        "insert into decisions values(?,?,?,?,?,?,?,?,?,?,?)",
+                        stamp(),
+                        s,
+                        bars[-1][2],
+                        bid,
+                        n,
+                        action,
+                        reason,
+                        v,
+                        ref,
+                        net,
+                        key,
+                    )
+                    if side != "WAIT" and mode == "ARMED":
+                        submitting = True
+                        submit(
+                            j,
+                            api,
+                            sh,
+                            config,
+                            s,
+                            stock[1] if side == "BUY" else q,
+                            side,
+                            ref,
+                            bars[-1 if reason == "Follow-up" else -2][1],
+                            (bid, ask),
+                            end,
+                        )
+                        sh.write(
+                            {
+                                "Dashboard!B9": [["Checking"]],
+                                "Dashboard!B3:B6": [
+                                    ["ORDER SENT"],
+                                    [stamp()],
+                                    [v],
+                                    ["Await reconciliation"],
+                                ],
+                            }
+                        )
+                        return
             portfolio.append(
                 [
                     s,
                     n,
                     cost,
-                    None,
-                    value,
-                    pnl,
-                    None,
-                    None,
+                    bid,
+                    n * bid,
+                    n * bid - cost,
+                    target,
+                    drop,
                     b["streak"],
-                    "Regular close" if mark else "Last mark",
+                    reason,
                 ]
             )
-            continue
-        status = "OPEN"
-        feed = "REAL-TIME"
-        bid, ask = api.quotes(s)
-        q = min(n, stock[2])
-        target = (basis(b, q) + stock[3] + c["fee"]) / q if q else None
-        drop = b["avg"] * (1 - c["drop"] / 100) if b["avg"] else None
-        reason = "Await next bar"
-        if (
-            (now() - bounds[0]).total_seconds() >= 1200
-            and now().minute % 5 == 0
-            and now().second >= 3
-        ):
-            bars, end = api.bars(s)
-            key = end.strftime("%Y-%m-%d %H:%M:%S")
-            ref = "NG" + version([sh.env, s, key])
-            if not j.all("select ref from decisions where ref=?", ref):
-                bid, ask = api.quotes(s)
-                side, reason, net = decide(
-                    c, stock, b, bars, bid, ask, total, cash, loss, attempts, key
+        except Exception as exc:
+            if not local_data_error(api, exc) or (
+                submitting
+                and (
+                    not isinstance(exc, ValueError)
+                    or j.all("select ref from orders where ref=?", ref)
                 )
-                action = side if mode == "ARMED" or side == "WAIT" else "SIM " + side
-                j.put(
-                    "insert into decisions values(?,?,?,?,?,?,?,?,?,?,?)",
-                    stamp(),
-                    s,
-                    bars[-1][2],
-                    bid,
-                    n,
-                    action,
-                    reason,
-                    v,
-                    ref,
-                    net,
-                    key,
-                )
-                if side != "WAIT" and mode == "ARMED":
-                    submit(
-                        j,
-                        api,
-                        sh,
-                        config,
-                        s,
-                        stock[1] if side == "BUY" else q,
-                        side,
-                        ref,
-                        bars[-1 if reason == "Follow-up" else -2][1],
-                        (bid, ask),
-                        end,
-                    )
-                    sh.write(
-                        {
-                            "Dashboard!B3:B6": [
-                                ["ORDER SENT"],
-                                [stamp()],
-                                [v],
-                                ["Await reconciliation"],
-                            ]
-                        }
-                    )
-                    return
-        portfolio.append(
-            [
-                s,
-                n,
-                cost,
-                bid,
-                n * bid,
-                n * bid - cost,
-                target,
-                drop,
-                b["streak"],
-                reason,
-            ]
-        )
+            ):
+                raise
+            failed[s] = exc
+            if s in api.cache and api.cache[s][1] is not None:
+                api.ib.cancelMktData(api.cache[s][0])
+            api.cache.pop(s, None)
+            if hasattr(api, "snap"):
+                api.snap.pop(s, None)
+            j.log(
+                "DATA",
+                s + " " + str(exc)[:65]
+                if isinstance(exc, ValueError)
+                else s + " unavailable",
+            )
+            safety.alert(
+                sh.env,
+                "종목 시세 점검 "
+                + s
+                + " "
+                + (str(exc) if isinstance(exc, ValueError) else type(exc).__name__),
+            )
+            portfolio.append(
+                [s, n, cost, "", "", None, "", "", b["streak"], "Data unavailable"]
+            )
+    if failed:
+        status = "DATA CHECK"
     if status != "OPEN":
         buying = "Paused" if c["pause"] == "Y" else "Blocked"
     totals = dict(
-        mode=mode, buy=buying, equity=eq, cash=cash, pending=0, status=status, data=feed
+        mode=mode,
+        buy=buying,
+        equity=eq,
+        cash=cash,
+        pending=api.pending if isinstance(api.pending, int) else "Unknown",
+        status=status,
+        data=feed,
     )
     sh.write(j.reports(config, portfolio, totals))
 
@@ -238,11 +340,19 @@ def run(args, sh, j, account):
                 )
                 else type(e).__name__
             )
+            safety.fault(sh.env, e)
             j.log("BLOCKED", msg)
             print(stamp(), msg, flush=True)
             try:
                 sh.write(
                     {
+                        "Dashboard!B9": [
+                            [
+                                api.pending
+                                if api and api.pending is not None
+                                else "Unknown"
+                            ]
+                        ],
                         "Dashboard!B3:B6": [["BLOCKED"], [stamp()], [msg], ["Blocked"]],
                         "System Log!A3": j.all(
                             "select * from events order by rowid desc limit 998"
@@ -304,6 +414,8 @@ def main():
             "daily",
             "decisions",
             "orders",
+            "limits_log",
+            "order_expiry",
             "fills",
             "events",
             "settings",

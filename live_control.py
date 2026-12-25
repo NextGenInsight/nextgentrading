@@ -6,6 +6,7 @@ import re
 import sys
 import time
 from pathlib import Path
+import safety
 from broker import Broker
 from engine import check, scenarios
 from journal import Journal, stamp, day
@@ -42,6 +43,7 @@ def display(sh, cfg, reason, connection):
                 [v],
                 ["Paused / 매수 중지" if c["pause"] == "Y" else "Blocked / 차단"],
             ],
+            "Dashboard!B9": [["Unknown"]],
             "Dashboard!B11": [[connection]],
         }
     )
@@ -61,6 +63,22 @@ def watch():
         live, Sheets("PAPER", key, os.environ["PAPER_SHEET"]), ROOT / "STOP"
     )
     j = api = None
+    if not approved and (ROOT / "journal.sqlite3").is_file():
+        import sqlite3
+        import fill_notify
+
+        path = ROOT / "journal.sqlite3"
+        db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+        try:
+            if (
+                fill_notify.TRANSPORT.is_file()
+                and db.execute(
+                    "select 1 from sqlite_master where type='table' and name='fill_outbox'"
+                ).fetchone()
+            ):
+                fill_notify.start(path, "LIVE")
+        finally:
+            db.close()
     if approved:
         check(re.fullmatch("U[0-9]+", account), "Missing verified account")
         check(int(os.environ["IB_PORT"]) in range(1, 65536), "Invalid IB_PORT")
@@ -86,6 +104,8 @@ def watch():
             reason = state(cfg, approved, permitted)
             if (ROOT / "STOP").exists():
                 reason = "LOCAL STOP"
+            if reason != "READY" and cfg[0]["trade"] == "Y":
+                safety.alert("LIVE", "거래 차단 " + reason)
             if reason != "READY":
                 if api:
                     api.close()
@@ -108,6 +128,8 @@ def watch():
                 cycle(j, api, sh, active)
             (ROOT / "status.txt").write_text(stamp() + " " + reason + " " + cfg[2])
         except Exception as exc:
+            safety.fault("LIVE", exc)
+            pending = api.pending if api and api.pending is not None else "Unknown"
             if api:
                 api.close()
                 api = None
@@ -115,12 +137,13 @@ def watch():
             try:
                 sh.write(
                     {
+                        "Dashboard!B9": [[pending]],
                         "Dashboard!B3:B6": [
                             ["BLOCKED"],
                             [stamp()],
                             ["Check connection"],
                             ["Blocked"],
-                        ]
+                        ],
                     }
                 )
             except Exception:

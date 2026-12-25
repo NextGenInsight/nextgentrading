@@ -5,9 +5,11 @@ import time
 from datetime import datetime, timedelta
 from decimal import Decimal as D
 
-from ib_async import IB, MarketOrder, Stock
+from ib_async import IB, ExecutionFilter, LimitOrder, Stock
 
 from engine import check
+import safety
+import order_life
 from journal import ET, day, now
 
 
@@ -28,6 +30,20 @@ class Broker:
         check(ib.managedAccounts() == [account], "ACCOUNT mismatch")
         ib.reqMarketDataType(1)
         self.cache = {}
+        self.hours = {}
+        self.env = env
+        self.pending = None
+        self.pnl = ib.reqPnL(account)
+        self.daily_pnl = None
+
+    def authorize(self, cfg, side, s):
+        safety.authorize(cfg, self.env, side, s)
+        if side == "BUY":
+            check(
+                self.daily_pnl.is_finite() and abs(self.daily_pnl) < D("1e15"),
+                "ACCOUNT daily PnL unavailable",
+            )
+        check(not (safety.HOME / "STOP").exists(), "LOCAL STOP")
 
     def close(self):
         self.ib.disconnect()
@@ -36,8 +52,16 @@ class Broker:
         ib = self.ib
         check(ib.isConnected() and ib.managedAccounts() == [self.account], "ACCOUNT")
         check(abs(ib.reqCurrentTime().timestamp() - time.time()) < 4, "DATA clock")
+        self.pending = None
         pending = ib.reqAllOpenOrders()
-        ib.reqExecutions()
+        self.pending = len(pending)
+        # Ask for available history after reconnect, then keep the session fill cache.
+        if not getattr(self, "synced", False):
+            since = (now() - timedelta(days=6)).strftime("%Y%m%d-00:00:00")
+            ib.reqExecutions(ExecutionFilter(acctCode=self.account, time=since))
+            self.synced = True
+        else:
+            ib.reqExecutions(ExecutionFilter(acctCode=self.account))
         ib.sleep(0.3)
         for f in sorted(ib.fills(), key=lambda x: x.execution.time):
             e = f.execution
@@ -80,27 +104,14 @@ class Broker:
             actual[s] = p.position
         held = {s: j.book(s)["qty"] for (s,) in j.all("select distinct s from fills")}
         check(actual == {k: n for k, n in held.items() if n}, "RECONCILE mismatch")
-        check(
-            not pending and not j.all("select ref from orders where state!='Filled'"),
-            "PENDING order",
+        safety.resolve(j, ib, self.account, pending, self.env)
+        eq, cash, fx = safety.balances(
+            ib.accountValues(self.account),
+            self.account,
+            simulated=self.env == "PAPER" and self.account.startswith("DU"),
         )
-        values = {
-            r.tag: D(r.value)
-            for r in ib.accountValues(self.account)
-            if r.currency == "USD"
-            and r.tag
-            in ("NetLiquidation", "TotalCashValue", "AvailableFunds", "SettledCash")
-        }
-        check(
-            all(
-                k in values and values[k].is_finite()
-                for k in ("NetLiquidation", "TotalCashValue", "AvailableFunds")
-            ),
-            "ACCOUNT USD",
-        )
-        return values["NetLiquidation"], min(
-            v for k, v in values.items() if k != "NetLiquidation"
-        )
+        self.daily_pnl = D(str(self.pnl.dailyPnL)) / fx
+        return eq, cash
 
     def subscribe(self, s, j):
         if s in self.cache:
@@ -122,6 +133,7 @@ class Broker:
             not j.all("select ref from orders where s=? and cid!=?", s, con.conId),
             "RECONCILE contract",
         )
+        self.hours[s] = d.liquidHours
         session = next(
             (
                 x
@@ -200,11 +212,40 @@ class Broker:
         check(all(b and 0 < b[1] <= b[2] <= b[0] for b in bars), "DATA bars")
         return bars, end
 
-    def send(self, s, n, side, ref):
+    def send(self, s, n, side, ref, price, j, expiry):
         check(self.armed, "ACCOUNT read only")
-        order = MarketOrder(
-            side, n, account=self.account, orderRef=ref, tif="DAY", outsideRth=False
+        check(
+            self.ib.isConnected() and self.ib.managedAccounts() == [self.account],
+            "ACCOUNT mismatch",
         )
+        check(
+            price.is_finite() and price > 0 and side in ("BUY", "SELL") and n > 0,
+            "DATA limit",
+        )
+        bounds = self.cache[s][3]
+        check(bounds and bounds[0] <= now() < bounds[1], "DATA outside regular session")
+        check(
+            expiry
+            == (
+                ""
+                if side == "BUY"
+                else order_life.next_close(self.hours[s], now().date())
+            ),
+            "DATA order expiry",
+        )
+        order = LimitOrder(
+            side,
+            n,
+            float(price),
+            account=self.account,
+            orderRef=ref,
+            tif="DAY" if side == "BUY" else "GTD",
+            goodTillDate=expiry,
+            outsideRth=False,
+        )
+        self.pending = None
         trade = self.ib.placeOrder(self.cache[s][0], order)
+        trade.statusEvent += lambda t: safety.evidence(j, t)
         self.ib.sleep(1)
+        safety.evidence(j, trade)
         return trade.order.permId

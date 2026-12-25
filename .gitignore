@@ -14,3 +14,11 @@ __pycache__/
 *.ndjson
 
 /build.mjs
+telegram-transport
+register-primary
+*.limits.tmp
+*.csv
+*.jsonl
+*.plist
+*.err
+.DS_Store

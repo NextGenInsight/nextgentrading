@@ -1,6 +1,8 @@
 """One private append-only execution journal per installation."""
 
 import json
+from pathlib import Path
+import fill_notify
 import sqlite3
 from datetime import datetime, timedelta
 from decimal import Decimal as D
@@ -27,6 +29,10 @@ class Journal:
     def __init__(self, path, identity):
         self.db = sqlite3.connect(path)
         self.db.executescript("""
+  create table if not exists fill_outbox(eid text primary key,env text,message text,attempts integer default 0,retry real default 0,sent real);
+  create table if not exists evidence(ref primary key,state,qty);
+  create table if not exists order_expiry(ref primary key,expiry text);
+  create table if not exists limits_log(ref primary key,price,tif);
   create table if not exists binding(identity text primary key);
   create table if not exists settings(ts,ver,config);
   create table if not exists events(ts,event,info);
@@ -42,6 +48,21 @@ class Journal:
             self.all("select * from binding") == [(version(identity),)],
             "ACCOUNT binding",
         )
+
+        self.notify_env = (
+            identity[0]
+            if isinstance(identity, (list, tuple))
+            and identity
+            and identity[0] in ("LIVE", "PAPER")
+            else None
+        )
+        self.wake = None
+        if (
+            self.notify_env
+            and Path(path).name == "journal.sqlite3"
+            and fill_notify.TRANSPORT.is_file()
+        ):
+            self.wake = fill_notify.start(Path(path).resolve(), self.notify_env)
 
     def all(self, q, *a):
         return self.db.execute(q, a).fetchall()
@@ -114,6 +135,17 @@ class Journal:
                 ("Filled" if count == order[0][2] else "Partial", ref),
             )
 
+            if self.notify_env:
+                msg = fill_notify.receipt(
+                    self.notify_env, ts, s, side, n, p, count, order[0][2]
+                )
+                self.db.execute(
+                    "insert into fill_outbox(eid,env,message) values(?,?,?)",
+                    (eid, self.notify_env, msg),
+                )
+        if self.wake:
+            self.wake.set()
+
     def reports(self, config, portfolio, totals):
         c, stocks, v = config
         fills = sorted(
@@ -126,6 +158,8 @@ class Journal:
             reverse=True,
         )
         for i, (s, n, cost, bid, value, pnl, *_) in enumerate(portfolio):
+            if pnl is None:
+                continue
             f = [x for x in fills if x[1] == s and x[0][:10] == day()]
             if not f and not n:
                 continue
@@ -180,7 +214,9 @@ class Journal:
                     100 * sum(x > 0 for x in sales.values()) / len(sales)
                     if sales
                     else "",
-                    sum(x[5] for x in portfolio),
+                    sum(x[5] for x in portfolio)
+                    if all(x[5] is not None for x in portfolio)
+                    else "",
                     dd,
                 ]
             )

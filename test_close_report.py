@@ -1,8 +1,9 @@
 from unittest import TestCase
 from unittest.mock import patch, Mock
 from datetime import date, datetime
+import os
 import sqlite3
-from close_report import section, tick, due, ET
+from close_report import url, section, tick, due, ET
 from journal import Journal
 
 
@@ -34,12 +35,42 @@ class Report(TestCase):
             "insert into daily values('2026-12-28','ABC',3,2,0,0,4,'5.25',400,'CLOSE CHECKED',NULL)"
         )
         msg = " ".join(section(j.db, "2026-12-28", "PAPER"))
-        self.assertIn("매수 1건 / 3주 / $302.00", msg)
+        self.assertIn("ABC / 매수 1건 / 3주 / $302.00", msg)
         self.assertIn("실현손익 $+39.50", msg)
         self.assertIn("ABC 4주", msg)
         self.assertIn("평가손익 $+5.25", msg)
         j.put("update daily set status='PENDING'")
         self.assertIn("평가손익 종가 미확인", section(j.db, "2026-12-28", "PAPER"))
+
+    def test_symbols(self):
+        j = Journal(":memory:", "mock")
+        self.addCleanup(j.db.close)
+        for symbol, side, qty, price, ref in [
+            ("ABC", "BUY", 1, 100, "a"), ("ABC", "BUY", 2, 101, "a"),
+            ("XYZ", "BUY", 5, 200, "b"), ("ABC", "SELL", 1, 105, "c"),
+            ("XYZ", "SELL", 2, 210, "d"),
+        ]:
+            j.put("insert into fills values(?,?,?,?,?,?,?,?,?,?)",
+                  "2026-12-28 10:00:00", symbol, side, qty, price, "0.30",
+                  str(price), ref, "v", 1)
+        lines = section(j.db, "2026-12-28", "PAPER")
+        self.assertEqual(lines[1:5], [
+            "ABC / 매수 1건 / 3주 / $302.00", "XYZ / 매수 1건 / 5주 / $1,000.00",
+            "ABC / 매도 1건 / 1주 / $105.00", "XYZ / 매도 1건 / 2주 / $420.00"])
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_portfolio_links(self):
+        sid = "x" * 30
+        self.assertTrue(url(sid, "PAPER").endswith("/edit#gid=101"))
+        os.environ["PAPER_PORTFOLIO_GID"] = "1234"
+        os.environ["LIVE_PORTFOLIO_GID"] = "5678"
+        self.assertTrue(url(sid, "PAPER").endswith("/edit#gid=1234"))
+        self.assertTrue(url(sid, "LIVE").endswith("/edit#gid=5678"))
+        with self.assertRaises(ValueError):
+            url(sid + "#gid=1", "PAPER")
+        os.environ["LIVE_PORTFOLIO_GID"] = "1&range=A1"
+        with self.assertRaises(ValueError):
+            url(sid, "LIVE")
 
     def test_carry(self):
         j = Journal(":memory:", "mock")

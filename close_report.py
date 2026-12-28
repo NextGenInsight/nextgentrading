@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 from engine import book
 from journal import ET
+from layout import headers
 
 ROOT = Path(__file__).resolve().parent
 BASE = Path.home() / ".nextgentrading"
@@ -27,10 +28,15 @@ EARLY = {"2026-11-27", "2026-12-24", "2027-11-26", "2028-07-03", "2028-11-24"}
 DAY = timedelta(days=1)
 
 
-def url(sid):
+def url(sid, env):
     if not re.fullmatch(r"[a-zA-Z0-9_-]{20,100}", sid):
         raise ValueError("Invalid spreadsheet id")
-    return "https://docs.google.com/spreadsheets/d/" + sid + "/edit"
+    # Match the tab IDs assigned by Sheets.init for new workbooks.
+    default_gid = 100 + list(headers).index("Portfolio")
+    gid = os.environ.get(env + "_PORTFOLIO_GID", str(default_gid))
+    if not re.fullmatch(r"[0-9]{1,10}", gid):
+        raise ValueError("Invalid Portfolio tab id")
+    return f"https://docs.google.com/spreadsheets/d/{sid}/edit#gid={gid}"
 
 
 def section(db, day, env):
@@ -66,11 +72,14 @@ def section(db, day, env):
     lines = [env]
     if trades:
         for side, label in (("BUY", "매수"), ("SELL", "매도")):
-            group = [x for x in trades if x[2] == side]
-            if group:
+            groups = {}
+            for trade in trades:
+                if trade[2] == side:
+                    groups.setdefault(trade[1], []).append(trade)
+            for symbol, group in sorted(groups.items()):
                 amount = sum(x[3] * x[4] for x in group)
                 lines.append(
-                    f"{label} {len(set(x[8] for x in group))}건 / {sum(x[3] for x in group)}주 / ${amount:,.2f}"
+                    f"{symbol} / {label} {len(set(x[8] for x in group))}건 / {sum(x[3] for x in group)}주 / ${amount:,.2f}"
                 )
         net = sum(x[6] for x in trades)
         fees = sum(x[5] for x in trades)
@@ -132,8 +141,8 @@ def summary(day, ids, base=BASE):
                 )
         except (sqlite3.Error, OSError, ArithmeticError, ValueError, TypeError):
             lines.append(env + " 거래 장부 조회 실패")
-        lines.append(env + " 구글 시트")
-        lines.append(url(ids[env]))
+        lines.append(env + " 구글 시트 / Portfolio")
+        lines.append(url(ids[env], env))
     return "\n".join(lines)
 
 

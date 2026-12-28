@@ -146,6 +146,8 @@ The public tools use your own credentials and local environment variables. They 
 
 Supply a private executable named `telegram-transport` in the project directory. It receives one UTF-8 message on standard input. Return exit code zero and print `OK` only after successful delivery. Keep tokens, recipients and the executable outside version control. The engine queues execution and cancellation receipts in the local journal and retries failed sends. A lost acknowledgement can cause duplicate delivery. Without a transport the engine can still run, but Telegram messages will not be sent.
 
+Closing reports group buys and sells by ticker and link to each Portfolio tab. For copied or imported sheets, set `PAPER_PORTFOLIO_GID` and `LIVE_PORTFOLIO_GID` to the numeric `gid` shown in each Portfolio URL. New workbooks created by the engine default to `101`. Allow the `#gid=` fragment in your private transport.
+
 For a combined daily summary, schedule `python close_report.py` every five minutes with both sheet IDs in the environment. The job reads the local journals without connecting to IBKR. It becomes due 25 minutes after the regular close, includes links to both sheets, and retries up to seven days of missed reports after activation. The [NYSE reporting calendar](https://www.nyse.com/trade/hours-calendars) covers 2026–2028. Review it for unscheduled closures and update it before 2029.
 
 Local approval checks the installation directory and the macOS platform UUID or Linux machine ID. An optional private `register-primary` executable can enforce a shared host registry at approval time. Without that integration, independent installations can approve themselves. Keep one writer per account.

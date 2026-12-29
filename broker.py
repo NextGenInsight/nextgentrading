@@ -116,6 +116,32 @@ class Broker:
         self.ib.errorEvent += on_error
         self._watching = True
 
+    def execution_history(self):
+        # ib_async keeps the FIRST event for an execId in fills(), including
+        # its original timestamp. Only reqExecutions confirms execution time.
+        ib = self.ib
+        history = getattr(self, "_confirmed", {})
+        for attempt in range(2):
+            request = ExecutionFilter(acctCode=self.account)
+            if not history or attempt:
+                request.time = (now() - timedelta(days=6)).strftime("%Y%m%d-00:00:00")
+            queried = ib.reqExecutions(request)
+            ib.sleep(0.3)
+            cached = {f.execution.execId: f for f in ib.fills()}
+            # Keep confirmed prior sessions when the default query rolls over.
+            history = {key: f for key, f in history.items() if key in cached}
+            for f in queried:
+                e = f.execution
+                check(
+                    e.time.utcoffset() is not None, "RECONCILE missing execution zone"
+                )
+                history[e.execId] = f
+            if cached.keys() <= history.keys():
+                self._confirmed = history
+                return history, cached
+            # A fill can arrive while a history request is in flight.
+        raise ValueError("PENDING execution history")
+
     def reconcile(self, j):
         self.watch_errors(j)
         ib = self.ib
@@ -125,23 +151,13 @@ class Broker:
         checked_at = now()
         pending = ib.reqAllOpenOrders()
         self.pending = len(pending)
-        # Ask for available history after reconnect, then keep the session fill cache.
-        if not getattr(self, "synced", False):
-            since = (now() - timedelta(days=6)).strftime("%Y%m%d-00:00:00")
-            queried = ib.reqExecutions(
-                ExecutionFilter(acctCode=self.account, time=since)
-            )
-            self.synced = True
-        else:
-            queried = ib.reqExecutions(ExecutionFilter(acctCode=self.account))
-        ib.sleep(0.3)
-        executions = {f.execution.execId: f for f in [*queried, *ib.fills()]}
+        executions, cached = self.execution_history()
         for f in sorted(executions.values(), key=lambda x: x.execution.time):
             e = f.execution
             check(e.acctNumber == self.account, "ACCOUNT execution mismatch")
             symbol = f.contract.symbol
-            order = j.all("select s,side,cid from orders where ref=?", e.orderRef)
-            if not order or order[0] != (
+            order = j.all("select s,side,cid,ts from orders where ref=?", e.orderRef)
+            if not order or order[0][:3] != (
                 symbol,
                 {"BOT": "BUY", "SLD": "SELL"}.get(e.side),
                 f.contract.conId,
@@ -152,7 +168,31 @@ class Broker:
                         j, self.env, order[0][0], "execution identity mismatch"
                     )
                 continue
-            fee = f.commissionReport
+            # Commission reports are attached to the cached fill, often
+            # leaving the separate historical response with a blank report.
+            source = cached.get(e.execId, f)
+            if source is not f:
+                other = source.execution
+                if (
+                    source.contract.conId != f.contract.conId
+                    or source.contract.symbol != symbol
+                    or any(
+                        getattr(other, key) != getattr(e, key)
+                        for key in (
+                            "acctNumber",
+                            "orderRef",
+                            "permId",
+                            "side",
+                            "shares",
+                            "price",
+                        )
+                    )
+                ):
+                    safety.isolate(j, self.env, symbol, "execution data mismatch")
+                    continue
+            fee = source.commissionReport
+            if fee.execId != e.execId:
+                fee = f.commissionReport
             check(
                 fee.execId == e.execId
                 and fee.currency == "USD"
@@ -160,6 +200,11 @@ class Broker:
                 and e.shares == int(e.shares),
                 "RECONCILE commissions",
             )
+            executed = e.time.astimezone(ET).strftime("%Y-%m-%d %H:%M:%S")
+            submitted = order[0][3]
+            if executed < submitted:
+                safety.isolate(j, self.env, symbol, "execution before submission")
+                continue
             try:
                 j.record(
                     e.orderRef,
@@ -169,7 +214,7 @@ class Broker:
                     int(e.shares),
                     D(str(e.price)),
                     D(str(fee.commission)),
-                    e.time.astimezone(ET).strftime("%Y-%m-%d %H:%M:%S"),
+                    executed,
                     f.contract.conId,
                 )
             except ValueError as exc:

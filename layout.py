@@ -148,8 +148,8 @@ master = [
         "Whole shares per buy. / 한 번에 매수할 정수 주식 수입니다.",
     ),
     (
-        "Sell Qty / 매도 수량",
-        "Limited to remaining shares. / 보유 수량 이내에서만 매도합니다.",
+        "Sell Cap / 최대 매도량",
+        "Maximum per sale. / 보유량과 이 한도 내에서 목표를 달성하는 최소 수량만 매도합니다.",
     ),
     (
         "Net Target ($) / 목표 순익",
@@ -273,7 +273,7 @@ def guides():
         [
             "Exit / 매도",
             "",
-            "Sell first when bid × shares less estimated fees and FIFO cost meets target. / 매수호가 기준 비용과 선입선출 원가 차감 후 목표를 충족하면 매도 우선입니다.",
+            "Minimum shares at weighted average cost. / 매수 수수료 포함 평단과 매수호가의 차이로 매도 수수료 차감 후 목표 순익을 채우는 최소 수량입니다.",
             "USD",
         ],
         [

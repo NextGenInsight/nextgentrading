@@ -182,6 +182,24 @@ class Guards(unittest.TestCase):
             with self.assertRaises(ValueError):
                 safety.machine.__wrapped__()
 
+    def test_master_profit_targets(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("safety.HOME", Path(tmp)), patch("safety.machine", return_value="one"):
+            c, stocks, ver = self.cfg
+            for env in ("PAPER","LIVE"):
+                approved = safety.policy(self.cfg, env)
+                path = Path(tmp) / (env + ".limits.json")
+                path.write_text(json.dumps(approved))
+                for side in ("BUY", "SELL"):
+                    lower = c, dict(stocks, ABC=("Y",1,1,D("0.50"),10)), ver
+                    safety.authorize(lower, env, side, "ABC")
+                    excess = c, dict(stocks, ABC=("Y",1,2,D("0.50"),10)), ver
+                    with self.assertRaisesRegex(ValueError,"symbol approval"):
+                        safety.authorize(excess,env,side,"ABC")
+            approved.pop("target_source")
+            path.write_text(json.dumps(approved))
+            with self.assertRaisesRegex(ValueError,"symbol approval"):
+                safety.authorize(lower,"LIVE","SELL","ABC")
+
     def test_host_limits(self):
         with (
             tempfile.TemporaryDirectory() as d,

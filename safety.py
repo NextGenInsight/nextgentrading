@@ -102,6 +102,7 @@ def policy(cfg, env):
     c, stocks, _ = cfg
     return dict(
         **QUOTE_DEFAULTS,
+        target_source="Master",
         host=machine(),
         env=env,
         limits={k: str(c[k]) for k in LIMITS},
@@ -153,7 +154,7 @@ def authorize(cfg, env, side, symbol=None):
         check(
             old
             and q <= old[1]
-            and D(t) >= D(old[2])
+            and (env == "PAPER" or approved.get("target_source") == "Master" or D(t) >= D(old[2]))
             and (side == "SELL" or (b <= old[0] and mx <= old[3])),
             "CONFIG symbol approval",
         )

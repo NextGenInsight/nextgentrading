@@ -75,7 +75,7 @@ Use `python main.py PAPER run` for continuous monitoring. Neither command sends 
 
 ### 4. Review signals on PAPER
 
-In Master enter Enabled, Symbol, Buy Qty, Sell Qty, Net Target, Max Shares, Rebound. Use whole shares and literal values. Set risk limits in Rules B15:B17. Zero blocks buys. Keep B3=N while editing. For a simulated signal review set B4=N on PAPER, enable a symbol and use an unarmed run. Verify API timestamps and compare results to TWS.
+In Master enter Enabled, Symbol, Buy Qty, Sell Cap, Net Target, Max Shares, Rebound. For existing sheets rename Master D2 to `Sell Cap / 최대 매도량` with trading off. This caps each sale. The engine selects the fewest shares meeting the USD target using weighted average entry cost including fees. New LIVE limit approvals use the Master target, including decreases. Older LIVE approvals retain their target floor. Use whole shares and literal values. Set risk limits in Rules B15:B17. Zero blocks buys. Keep B3=N while editing. For a simulated signal review set B4=N on PAPER, enable a symbol and use an unarmed run. Verify API timestamps and compare results to TWS.
 
 ### 5. Understand order permissions
 

@@ -25,16 +25,28 @@ def cancellation(env, ts, symbol, side, ordered, filled, price, tif, state):
     )
 
 
-def receipt(env, ts, symbol, side, n, price, cumulative, ordered):
+def signed_usd(value):
+    rounded = D(value).quantize(D("0.01"), rounding="ROUND_HALF_UP")
+    return f"{rounded:+.2f}" if rounded else "0.00"
+
+
+def receipt(env, ts, symbol, side, n, price, cumulative, ordered, *, profits=None):
     action = {"BUY": "매수", "SELL": "매도"}[side]
     status = "전량체결" if cumulative == ordered else "부분체결"
 
     unit = usd(price)
     total = D(price) * n
+    detail = "이번 체결 순손익 원가 확인 필요 / " if side == "SELL" else ""
+    if side == "SELL" and profits is not None:
+        avg, fifo = map(signed_usd, profits)
+        detail = f"이번 체결 순손익(수수료 차감) 평단 기준 USD {avg}"
+        if fifo != avg:
+            detail += f" / 선입선출 기준 USD {fifo}"
+        detail += " / "
     return (
         f"[{env}] {symbol} {action} {status} / 이번 체결 {n}주 / "
         f"주당 USD {unit} / 총액 USD {usd(total)} (수수료 제외) / "
-        f"누적 {cumulative}/{ordered}주 / {ts} ET"
+        f"{detail}누적 {cumulative}/{ordered}주 / {ts} ET"
     )
 
 

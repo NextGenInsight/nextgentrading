@@ -40,6 +40,33 @@ class Receipts(unittest.TestCase):
         self.assertIn("누적 3/3주", rows[1][0])
         self.assertIn("주당 USD 123.47", rows[1][0])
 
+    def test_partial_sell_profit(self):
+        self.j.record(*self.f)
+        self.j.record("ref", "e2", "NVDA", "BUY", 2, D("120"), *self.f[6:])
+        self.j.put("insert into orders values('t','NVDA','SELL',3,'Unconfirmed','sell',2,'v',1,1)")
+        def sell(eid, shares, price):
+            self.j.record("sell", eid, "NVDA", "SELL", shares, D(price), D(".25"), "2026-12-24 10:31:01", 1)
+        sell("s1",1,"123")
+        sell("s1",1,"123")
+        sell("s2",2,"120")
+        rows = [r[0] for r in self.j.all("select message from fill_outbox order by rowid")]
+        self.assertEqual(len(rows),4)
+        self.assertNotIn("순손익",rows[0])
+        self.assertIn("평단 기준 USD +1.43",rows[2])
+        self.assertIn("선입선출 기준 USD -0.95",rows[2])
+        self.assertIn("누적 1/3주",rows[2])
+        self.assertIn("평단 기준 USD -2.88",rows[3])
+        self.assertIn("선입선출 기준 USD -0.50",rows[3])
+        self.assertIn("누적 3/3주",rows[3])
+        self.assertEqual(fill_notify.signed_usd(D("-0.001")), "0.00")
+        self.assertEqual(fill_notify.signed_usd(D("1.005")), "+1.01")
+
+    def test_missing_cost(self):
+        self.j.put("update orders set side='SELL'")
+        self.j.record(*self.f[:3], "SELL", *self.f[4:])
+        self.assertIn("원가 확인 필요", self.j.all("select message from fill_outbox")[0][0])
+        self.assertEqual(self.j.all("select count(*) from fills")[0][0], 1)
+
     def test_sell(self):
         msg = fill_notify.receipt(
             "LIVE", self.f[7], "TSLA", "SELL", 5, D("124.125"), 5, 5

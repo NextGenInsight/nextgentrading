@@ -168,8 +168,18 @@ class Journal:
             )
 
             if self.notify_env:
+                profits = None
+                if side == "SELL":
+                    try:
+                        profits = self.book(s)["sale_profits"][eid]
+                    except ValueError as exc:
+                        # Keep the broker fill even if an earlier purchase has not arrived.
+                        # Regular position reconciliation still checks the complete book.
+                        if str(exc) != "RECONCILE short":
+                            raise
                 msg = fill_notify.receipt(
-                    self.notify_env, ts, s, side, n, p, count, order[0][2]
+                    self.notify_env, ts, s, side, n, p, count, order[0][2],
+                    profits=profits,
                 )
                 self.db.execute(
                     "insert into fill_outbox(eid,env,message) values(?,?,?)",

@@ -12,10 +12,37 @@ from pathlib import Path
 import safety
 import order_life
 from broker import Broker
-from engine import basis, check, decide, permitted, scenarios, version
+from engine import entry_ceiling, higher_required, exit_plan, check, decide, permitted, scenarios, version
 from journal import Journal, day, now, stamp
 from layout import spec
 from sheets import Sheets, LiveControls
+
+
+def apply_age(j, api, symbol, b):
+    """Today is the second session or later if a session intervened."""
+    today = day()
+    last = b["ts"][:10]
+    b["aged"] = False
+    if not b["qty"] or not last or last >= today:
+        return
+    if j.all("select 1 from decisions where s=? and bar>=? and bar<? limit 1",
+             symbol, last + " 23:59:59", today):
+        b["aged"] = True
+        return
+    # Cover downtime with actual RTH dates. A missing history keeps normal exits.
+    cache = api.__dict__.setdefault("_session_dates", {})
+    key = (symbol, today)
+    if key not in cache:
+        try:
+            bars = api.ib.reqHistoricalData(
+                api.cache[symbol][0], "", "10 D", "1 day", "TRADES", True,
+                formatDate=2, timeout=10
+            )
+            cache[key] = {bar.date.isoformat()[:10] for bar in bars}
+        except (TimeoutError, ConnectionError):
+            j.log("SKIP", f"{symbol} session history unavailable, normal target")
+            return
+    b["aged"] = any(last < date < today for date in cache[key])
 
 
 def submit(j, api, sh, config, s, n, side, ref, low, quote, end):
@@ -51,6 +78,10 @@ def submit(j, api, sh, config, s, n, side, ref, low, quote, end):
         "PENDING same symbol",
     )
     if side == "BUY":
+        ceiling = entry_ceiling(j.book(s))
+        if ceiling is not None and price > ceiling:
+            j.log("SKIP", f"{s} above 2% entry ceiling")
+            return False
         reserve = order_life.reserved(j, c)
         held = sum(
             j.book(sym)["cost"] for (sym,) in j.all("select distinct s from fills")
@@ -61,7 +92,14 @@ def submit(j, api, sh, config, s, n, side, ref, low, quote, end):
             "ACCOUNT reserved buys",
         )
     else:
-        check(j.book(s)["qty"] >= n, "RECONCILE insufficient shares")
+        book = j.book(s)
+        apply_age(j, api, s, book)
+        minimum, _, _ = exit_plan(book, stocks[s], c["fee"], price)
+        if not minimum or minimum != n or (
+            higher_required(c, book) and price <= book["last"]
+        ):
+            j.log("SKIP", f"{s} exit conditions changed")
+            return False
     tif = "DAY" if side == "BUY" else "GTD"
     expiry = "" if side == "BUY" else order_life.next_close(api.hours[s], now().date())
     # A durable reservation before transmission prevents replay on timeout/restart.
@@ -195,10 +233,11 @@ def cycle(j, api, sh, config):
                 continue
             status = "OPEN"
             feed = "REAL-TIME"
+            apply_age(j, api, s, b)
             bid, ask = api.quotes(s)
-            q = min(n, stock[2])
-            target = (basis(b, q) + stock[3] + c["fee"]) / q if q else None
-            drop = b["avg"] * (1 - c["drop"] / 100) if b["avg"] else None
+            _, _, target = exit_plan(b, stock, c["fee"], bid)
+            ceiling = entry_ceiling(b)
+            drop = D(ceiling * 100 // 1) / 100 if ceiling is not None else None
             reason = "Pending " + waiting[s] if s in waiting else "Await next bar"
             if s not in waiting and (
                 (now() - bounds[0]).total_seconds() >= 1200
@@ -210,6 +249,7 @@ def cycle(j, api, sh, config):
                 ref = "NG" + version([sh.env, s, key])
                 if not j.all("select ref from decisions where ref=?", ref):
                     bid, ask = api.quotes(s)
+                    q, _, target = exit_plan(b, stock, c["fee"], bid)
                     side, reason, net = decide(
                         c,
                         stock,
@@ -236,7 +276,7 @@ def cycle(j, api, sh, config):
                         bid,
                         n,
                         action,
-                        reason,
+                        f"{reason} × {q} shares" if side == "SELL" else reason,
                         v,
                         ref,
                         net,

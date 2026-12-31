@@ -30,23 +30,31 @@ def signed_usd(value):
     return f"{rounded:+.2f}" if rounded else "0.00"
 
 
-def receipt(env, ts, symbol, side, n, price, cumulative, ordered, *, profits=None):
+def dollars(value, *, compact=False):
+    amount = D(value).quantize(D("0.01"), rounding="ROUND_HALF_UP")
+    if compact and amount == amount.to_integral_value():
+        return f"{amount:,.0f}$"
+    return f"{amount:,.2f}$"
+
+
+def receipt(env, ts, symbol, side, n, price, cumulative, ordered, *, held=None, profits=None):
     action = {"BUY": "매수", "SELL": "매도"}[side]
     status = "전량체결" if cumulative == ordered else "부분체결"
-
-    unit = usd(price)
-    total = D(price) * n
-    detail = "이번 체결 순손익 원가 확인 필요 / " if side == "SELL" else ""
-    if side == "SELL" and profits is not None:
-        avg, fifo = map(signed_usd, profits)
-        detail = f"이번 체결 순손익(수수료 차감) 평단 기준 USD {avg}"
-        if fifo != avg:
-            detail += f" / 선입선출 기준 USD {fifo}"
-        detail += " / "
+    position = "보유 확인 필요"
+    if held is not None:
+        position = f"보유 총 {held:,}주 / {dollars(D(price) * held, compact=True)}"
+    detail = ""
+    if side == "SELL":
+        if profits is None:
+            detail = " / 원가 확인 필요"
+        else:
+            avg, fifo = map(signed_usd, profits)
+            detail = f" / 순손익 {avg}$"
+            if fifo != avg:
+                detail = f" / 순손익 평단 {avg}$ · FIFO {fifo}$"
     return (
-        f"[{env}] {symbol} {action} {status} / 이번 체결 {n}주 / "
-        f"주당 USD {unit} / 총액 USD {usd(total)} (수수료 제외) / "
-        f"{detail}누적 {cumulative}/{ordered}주 / {ts} ET"
+        f"[{env}] {symbol} {action} {status} / {n}주 / {dollars(price)} / "
+        f"총 {dollars(D(price) * n)} (수수료 제외) / {position}{detail} / {ts} ET"
     )
 
 

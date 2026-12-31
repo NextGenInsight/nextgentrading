@@ -168,6 +168,11 @@ class Journal:
             )
 
             if self.notify_env:
+                # Use only fills through this execution, including earlier partial fills.
+                held = self.all(
+                    "select sum(case side when 'BUY' then n else -n end) "
+                    "from fills where s=? and ts<=?", s, ts
+                )[0][0]
                 profits = None
                 if side == "SELL":
                     try:
@@ -179,7 +184,7 @@ class Journal:
                             raise
                 msg = fill_notify.receipt(
                     self.notify_env, ts, s, side, n, p, count, order[0][2],
-                    profits=profits,
+                    held=held if held >= 0 else None, profits=profits,
                 )
                 self.db.execute(
                     "insert into fill_outbox(eid,env,message) values(?,?,?)",

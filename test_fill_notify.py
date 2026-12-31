@@ -28,6 +28,19 @@ class Receipts(unittest.TestCase):
             1,
         )
 
+    def test_transport_format(self):
+        # Same single-line allowlist used by the private Telegram relay.
+        pattern = r"^\[(LIVE|PAPER|TEST)\] [A-Za-z0-9가-힣 ._:/()+$,·-]{1,250}\Z"
+        for env in ("PAPER", "LIVE"):
+            msg = fill_notify.receipt(
+                env, self.f[7], "ABC", "SELL", 10, D("150.25"), 10, 10,
+                held=3, profits=(D("4.25"), D("-2.75")),
+            )
+            self.assertIn("1,502.50$", msg)
+            self.assertIn("평단 +4.25$ · FIFO -2.75$", msg)
+            self.assertRegex(msg, pattern)
+            self.assertNotRegex(msg + "\n", pattern)
+
     def test_partial(self):
         self.j.record(*self.f)
         self.j.record(*self.f)
@@ -35,10 +48,20 @@ class Receipts(unittest.TestCase):
         rows = self.j.all("select message from fill_outbox order by rowid")
         self.assertEqual(len(rows), 2)
         self.assertIn("NVDA 매수 부분체결", rows[0][0])
-        self.assertIn("누적 1/3주", rows[0][0])
-        self.assertIn("총액 USD 246.94", rows[1][0])
-        self.assertIn("누적 3/3주", rows[1][0])
-        self.assertIn("주당 USD 123.47", rows[1][0])
+        self.assertIn("보유 총 1주 / 123.45$", rows[0][0])
+        self.assertIn("총 246.94$", rows[1][0])
+        self.assertIn("보유 총 3주 / 370.41$", rows[1][0])
+        self.assertIn("2주 / 123.47$", rows[1][0])
+
+    def test_position_across_orders(self):
+        self.j.put("update orders set n=10 where ref='ref'")
+        self.j.record("ref", "old", "NVDA", "BUY", 10, D("141"), *self.f[6:])
+        self.j.put("insert into orders values('t','NVDA','BUY',5,'Unconfirmed','next',2,'v',1,1)")
+        ts = "2026-12-28 12:00:00"
+        self.j.record("next", "new", "NVDA", "BUY", 5, D("150.25"), D(1), ts, 1)
+        self.assertEqual(self.j.all("select message from fill_outbox where eid='new'")[0][0],
+                         "[PAPER] NVDA 매수 전량체결 / 5주 / 150.25$ / 총 751.25$ "
+                         "(수수료 제외) / 보유 총 15주 / 2,253.75$ / 2026-12-28 12:00:00 ET")
 
     def test_partial_sell_profit(self):
         self.j.record(*self.f)
@@ -52,12 +75,12 @@ class Receipts(unittest.TestCase):
         rows = [r[0] for r in self.j.all("select message from fill_outbox order by rowid")]
         self.assertEqual(len(rows),4)
         self.assertNotIn("순손익",rows[0])
-        self.assertIn("평단 기준 USD +1.43",rows[2])
-        self.assertIn("선입선출 기준 USD -0.95",rows[2])
-        self.assertIn("누적 1/3주",rows[2])
-        self.assertIn("평단 기준 USD -2.88",rows[3])
-        self.assertIn("선입선출 기준 USD -0.50",rows[3])
-        self.assertIn("누적 3/3주",rows[3])
+        self.assertIn("평단 +1.43$",rows[2])
+        self.assertIn("FIFO -0.95$",rows[2])
+        self.assertIn("보유 총 2주 / 246$",rows[2])
+        self.assertIn("평단 -2.88$",rows[3])
+        self.assertIn("FIFO -0.50$",rows[3])
+        self.assertIn("보유 총 0주 / 0$",rows[3])
         self.assertEqual(fill_notify.signed_usd(D("-0.001")), "0.00")
         self.assertEqual(fill_notify.signed_usd(D("1.005")), "+1.01")
 
@@ -72,8 +95,8 @@ class Receipts(unittest.TestCase):
             "LIVE", self.f[7], "TSLA", "SELL", 5, D("124.125"), 5, 5
         )
         self.assertIn("[LIVE] TSLA 매도 전량체결", msg)
-        self.assertIn("주당 USD 124.125", msg)
-        self.assertIn("총액 USD 620.625", msg)
+        self.assertIn("5주 / 124.13$", msg)
+        self.assertIn("총 620.63$", msg)
 
     @patch("fill_notify.subprocess.run")
     def test_restart(self, run):
